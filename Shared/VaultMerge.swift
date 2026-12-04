@@ -1,0 +1,49 @@
+import Foundation
+
+/// Backup-restore merge rules (ported from the Android Drive sync planner). Pure, unit-tested on Linux.
+/// - Items: newest modifiedAt wins; deletes travel as tombstones (kept 180 days) and win over older edits.
+/// - Favourite flag has its own clock: newest favouriteAt wins; a tie keeps it a favourite.
+/// - Folders: union by id, newest name wins. Recent: merged, local first, max 40.
+public enum VaultMerge {
+    public static let tombstoneDays = 180.0
+    public static let recentMax = 40
+
+    public static func merge(local: VaultIndex, remote: VaultIndex, now: Date = Date()) -> (index: VaultIndex, newIds: [String]) {
+        var out = local
+        var tombs = local.tombstones
+        for (k, v) in remote.tombstones { if let l = tombs[k] { tombs[k] = max(l, v) } else { tombs[k] = v } }
+        tombs = tombs.filter { now.timeIntervalSince($0.value) < tombstoneDays * 86400 }
+
+        var byId = Dictionary(uniqueKeysWithValues: local.items.map { ($0.id, $0) })
+        var newIds: [String] = []
+        for r in remote.items {
+            if let t = tombs[r.id], t >= r.modifiedAt { continue }
+            if var l = byId[r.id] {
+                let fav: (Bool, Date)
+                if r.favouriteAt > l.favouriteAt { fav = (r.favourite, r.favouriteAt) }
+                else if r.favouriteAt < l.favouriteAt { fav = (l.favourite, l.favouriteAt) }
+                else { fav = (l.favourite || r.favourite, l.favouriteAt) }
+                if r.modifiedAt > l.modifiedAt { l = r }
+                l.favourite = fav.0; l.favouriteAt = fav.1
+                byId[r.id] = l
+            } else if !local.items.contains(where: { $0.hash == r.hash }) {
+                byId[r.id] = r; newIds.append(r.id)
+            }
+        }
+        for (id, t) in tombs { if let l = byId[id], t >= l.modifiedAt { byId[id] = nil } }
+        let order = local.items.map(\.id) + newIds
+        out.items = order.compactMap { byId[$0] }
+        out.tombstones = tombs
+
+        var folders = Dictionary(uniqueKeysWithValues: local.folders.map { ($0.id, $0) })
+        for f in remote.folders {
+            if let l = folders[f.id] { if (f.modifiedAt ?? f.createdAt) > (l.modifiedAt ?? l.createdAt) { folders[f.id] = f } }
+            else { folders[f.id] = f }
+        }
+        out.folders = (local.folders.map(\.id) + remote.folders.map(\.id).filter { id in !local.folders.contains { $0.id == id } }).compactMap { folders[$0] }
+
+        var seen = Set<String>()
+        out.recent = (local.recent + remote.recent).filter { byId[$0] != nil && seen.insert($0).inserted }.prefix(recentMax).map { $0 }
+        return (out, newIds)
+    }
+}
