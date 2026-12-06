@@ -29,6 +29,7 @@ if CommandLine.arguments.count >= 3 && CommandLine.arguments[1] == "big" {
     print("big: skipped=\(r.skipped)\(r.firstError.map { " first=" + $0 } ?? "")")
     let ok = r.zip64 && r.added == idx.items.count && r.added > 0 && sizes.allSatisfy { $0 > 0 } && after - before < (64 << 20) + idx.items.count * 4096 && r.skipped == 0 && (want == nil || r.added == want!)
     print(ok ? "big: PASS" : "big: FAIL")
+    try? FileManager.default.removeItem(at: vault)      // exit() skips the defer
     exit(ok ? 0 : 1)
 }
 // `svtests manyprep <manifest.json> <N>`: an Android-sized manifest (N stickers files/m<i>.png) for ZipCompat many.
