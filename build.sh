@@ -6,8 +6,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
-VERSION="${VERSION:-3.1.5}"
-BUILDNUM="${BUILDNUM:-7}"
+VERSION="${VERSION:-3.1.6}"
+BUILDNUM="${BUILDNUM:-8}"
 # Detailed-tagger Core ML packages (too big for git; regenerate with models/convert.py, see models/README.md).
 MODELS="${SV_MODELS:-$TOP/models-src}"
 L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
@@ -24,7 +24,7 @@ SWIFT=( "$S/bin/swiftc" -target arm64-apple-ios17.0 -sdk "$SDK" -resource-dir "$
 
 echo "== App"
 "${SWIFT[@]}" -module-name StickerVault "$HERE"/Shared/*.swift "$HERE"/App/*.swift -o "$APP/StickerVault" \
-  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks -framework CoreML \
+  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks -framework CoreML -framework CoreImage -framework AVFoundation \
   -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels -Xlinker -weak_framework -Xlinker FoundationModels
 echo "== Keyboard"
 KB="$APP/PlugIns/StickerVaultKeyboard.appex"; mkdir -p "$KB"

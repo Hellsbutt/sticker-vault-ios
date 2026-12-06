@@ -299,13 +299,13 @@ public final class VaultStore {
 
     /// v3.1 streaming restore from a zip on disk (any size, ZIP64). Memory stays at the manifest plus 1 MB chunks.
     /// - progress: (bytes extracted, bytes to extract); return false to cancel (nothing changes then).
-    public func restoreBackup(from zipURL: URL, progress: (UInt64, UInt64) -> Bool = { _, _ in true }) throws -> BackupRestore.Result {
+    public func restoreBackup(from zipURL: URL, policy: MergePolicy = .backup, progress: (UInt64, UInt64) -> Bool = { _, _ in true }) throws -> BackupRestore.Result {
         let zip = try ZipReader(url: zipURL)
         let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
         let r = try BackupRestore.restore(zip: zip, decode: Self.decode, current: { index() },
                                           commit: { body in mutate(body) }, fileURL: { self.url($0) },
-                                          freeSpace: free, progress: progress)
-        if let sd = r.settings, let x = try? JSONSerialization.jsonObject(with: sd) as? [String: Any] { SVSettings.importDict(x) }
+                                          freeSpace: free, policy: policy, progress: progress)
+        if policy == .backup, let sd = r.settings, let x = try? JSONSerialization.jsonObject(with: sd) as? [String: Any] { SVSettings.importDict(x) }
         didChange()
         return r
     }

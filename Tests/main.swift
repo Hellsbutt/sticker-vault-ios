@@ -620,6 +620,72 @@ let dmgRes = try! restoreInto(dmgURL, &dmgLocal, dir: dmgDir)
 check(dmgRes.skipped == 1 && dmgRes.added == 4 && dmgLocal.items.count == 4 && dmgRes.firstError?.contains(victim.name) == true
       && !FileManager.default.fileExists(atPath: dmgDir.appendingPathComponent(String(victim.name.dropFirst(6))).path), "damaged file skipped, the other 4 restored: \(dmgRes.skipped) \(dmgRes.added)")
 try? FileManager.default.removeItem(at: dmgURL)
+
+// ---- v3.1.6: time sliders + Wi-Fi share protocol ----
+check(ClipTimer.clamp(-3) == 0 && ClipTimer.clamp(400) == 300 && ClipTimer.clamp(7) == 7, "clipboard seconds clamp 0…300")
+check(ClipTimer.sliderValue(7) == 7 && ClipTimer.sliderValue(0) == 0 && ClipTimer.sliderValue(30) == 30 && ClipTimer.sliderValue(60) == 30 && ClipTimer.sliderValue(300) == 30, "slider 0–30, pinned at max for longer presets")
+check(!ClipTimer.sliderPinned(30) && ClipTimer.sliderPinned(60) && ClipTimer.sliderPinned(120) && ClipTimer.sliderPinned(300) && !ClipTimer.sliderPinned(0), "presets >30 s pin the slider")
+check(ClipTimer.title(0) == "Off" && ClipTimer.title(7) == "7 s" && ClipTimer.title(15) == "15 s" && ClipTimer.title(60) == "1 min" && ClipTimer.title(120) == "2 min", "clipboard titles")
+check(!ClipTimer.usesZoom(0) && !ClipTimer.expiresClipboard(0) && ClipTimer.usesZoom(1) && ClipTimer.expiresClipboard(30), "0 s: no zoom, no auto-clear")
+check(ClipTimer.preset(for: 15) == .s15 && ClipTimer.preset(for: 7) == nil && ClipTimer.preset(for: 300) == .m5, "preset match")
+check(abs(SendGesture.clampHold(0) - 0.3) < 1e-9 && abs(SendGesture.clampHold(9) - 3) < 1e-9 && abs(SendGesture.clampHold(1.52) - 1.5) < 1e-9 && abs(SendGesture.clampHold(1.55) - 1.55) < 1e-9, "hold duration 0.3–3.0 s in 0.05 s steps")
+check(abs(SendGesture.holdArm(for: 1.5) - 1.0) < 1e-9 && abs(SendGesture.holdArm(for: 3) - 2.0) < 1e-9 && SendGesture.holdArm(for: 0.3) < 0.3, "hold arm stays 2/3 of the send time")
+check(SendGesture.holdProgress(0.2, arm: 0.2, send: 0.3) == 0 && SendGesture.holdProgress(0.25, arm: 0.2, send: 0.3)! - 0.5 < 1e-9 && SendGesture.holdProgress(0.3, arm: 0.2, send: 0.3) == 1, "hold progress with a custom duration")
+check(SendGesture.clampGap(0) == 0.2 && SendGesture.clampGap(2) == 1 && abs(SendGesture.clampGap(0.42) - 0.4) < 1e-9, "double-tap window 0.2–1.0 s")
+var dt2 = SendGesture.DoubleTap()
+check(!dt2.tap("a", at: 0, gap: 0.8) && dt2.tap("a", at: 0.7, gap: 0.8) && !{ var x = SendGesture.DoubleTap(); _ = x.tap("b", at: 0, gap: 0.2); return x.tap("b", at: 0.3, gap: 0.2) }(), "custom double-tap window")
+check(EmotionBudget.clamp(0) == 1 && EmotionBudget.clamp(8) == 8 && EmotionBudget.clamp(99) == 15 && EmotionBudget.seconds(8) == 8 * 60 && EmotionBudget.title(8) == "8 min", "emotion-tag cap 1–15 min, default 8")
+
+// Share merge: never overwrite, keep the receiver's tags and Favourites; ignore remote tombstones.
+var shareL = st("keep", mod: 10); shareL.manualTags = ["mine"]; shareL.favourite = true; shareL.favouriteAt = Date(timeIntervalSince1970: 50)
+var shareR = st("keep", mod: 99); shareR.manualTags = ["theirs"]; shareR.favourite = false; shareR.favouriteAt = Date(timeIntervalSince1970: 5)
+var shareNew = st("fresh", mod: 1)
+var shareDup = st("other", mod: 1); shareDup.hash = shareL.hash
+var sLocal = VaultIndex(), sRemote = VaultIndex()
+sLocal.items = [shareL]; sRemote.items = [shareR, shareNew, shareDup]; sRemote.tombstones = ["keep": now]
+let sMerge = VaultMerge.merge(local: sLocal, remote: sRemote, now: now, policy: .share)
+check(sMerge.newIds == ["fresh"] && sMerge.index.items.count == 2, "share adds only new stickers (hash/id already present are skipped): \(sMerge.newIds)")
+check(sMerge.index.items.first { $0.id == "keep" }?.manualTags == ["mine"] && sMerge.index.items.first { $0.id == "keep" }?.favourite == true, "share keeps the receiver's tags and Favourites even if the incoming sticker is newer")
+check(sMerge.index.items.contains(where: { $0.id == "keep" }), "share ignores the sender's tombstones")
+let sBack = VaultMerge.merge(local: sLocal, remote: sRemote, now: now, policy: .backup)
+check(!sBack.index.items.contains(where: { $0.id == "keep" }), "backup policy still applies tombstones (contrast)")
+
+// Protocol: codes, auth, info JSON, Range, HTTP, URLs, SharePick.
+let code = ShareNet.randomCode { 3 }
+check(code.count == 6 && code.allSatisfy(\.isNumber) && code != "000000" && ShareNet.isCode(code) && !ShareNet.isCode("12345") && !ShareNet.isCode("12345a"), "6-digit share code")
+check(ShareNet.authorized(code: "123456", header: "123456", query: [:]) && ShareNet.authorized(code: "123456", header: nil, query: ["code": "123456"]) && ShareNet.authorized(code: "123456", header: " 123456 ", query: [:]), "auth: header or ?code=")
+check(!ShareNet.authorized(code: "123456", header: "000000", query: ["code": "123456"]), "header, when present and wrong, does not fall back to the query")
+// Wait, my authorized() uses header if non-empty else query. Wrong header should fail even if query is right. Let me check implementation:
+// let got = header trimmed non-empty ?? query["code"]
+// Yes, wrong header fails. Good. But the test above says header 000000, query 123456 — should be false. Good.
+check(!ShareNet.authorized(code: "123456", header: nil, query: [:]) && !ShareNet.authorized(code: "123456", header: "12345", query: [:]), "missing or short code is 403")
+let inf = ShareNet.Info(platform: "ios", version: "3.1.6", name: "Bright's iPhone", count: 12, bytes: 99_999)
+let infData = try! ShareNet.infoJSON(inf)
+let inf2 = ShareNet.parseInfo(infData)
+check(inf2 == inf && (String(data: infData, encoding: .utf8) ?? "").contains("\"app\":\"stickervault\"") && (String(data: infData, encoding: .utf8) ?? "").contains("\"proto\":1"), "info JSON round-trip: \(String(data: infData, encoding: .utf8) ?? "")")
+check(ShareNet.parseRange(nil, total: 1000) == .all && ShareNet.parseRange("bytes=0-99", total: 1000) == .part(start: 0, end: 99) && ShareNet.parseRange("bytes=500-", total: 1000) == .part(start: 500, end: 999) && ShareNet.parseRange("bytes=-100", total: 1000) == .part(start: 900, end: 999), "Range: all, start-end, open end, suffix")
+check(ShareNet.parseRange("bytes=1000-2000", total: 1000) == .unsatisfiable && ShareNet.parseRange("bytes=20-10", total: 1000) == .unsatisfiable, "unsatisfiable ranges")
+let reqInfo = ShareNet.parseRequest(Data("GET /info?code=123456 HTTP/1.1\r\nHost: 10.0.0.2:8770\r\n\r\n".utf8))!
+check(reqInfo.method == "GET" && reqInfo.path == "/info" && reqInfo.query["code"] == "123456", "parse /info")
+let reqZip = ShareNet.parseRequest(Data("GET /share.zip HTTP/1.1\r\nX-SV-Code: 123456\r\nRange: bytes=0-9\r\n\r\n".utf8))!
+check(reqZip.path == "/share.zip" && reqZip.headers["x-sv-code"] == "123456" && reqZip.headers["range"] == "bytes=0-9", "parse /share.zip with header + Range")
+check(ShareNet.parseRequest(Data("GET /info HTTP/1.1\r\nHost: x\r\n".utf8)) == nil, "incomplete headers wait")
+let okInfo = ShareNet.handle(request: reqInfo, code: "123456", info: inf, zipBytes: inf.bytes, allowBody: true)
+check(okInfo.status == 200 && okInfo.body.flatMap { ShareNet.parseInfo($0) } == inf, "/info 200 with matching code")
+var bad = reqInfo; bad.query = ["code": "000000"]
+check(ShareNet.handle(request: bad, code: "123456", info: inf, zipBytes: inf.bytes, allowBody: true).status == 403, "wrong code → 403")
+let zipAll = ShareNet.handle(request: { var r = reqZip; r.headers["range"] = nil; return r }(), code: "123456", info: inf, zipBytes: 1000, allowBody: true)
+check(zipAll.status == 200 && zipAll.fileOffset == 0 && zipAll.fileLength == 1000 && zipAll.headers.contains(where: { $0.0 == "Accept-Ranges" && $0.1 == "bytes" }) && zipAll.headers.contains(where: { $0.0 == "Content-Length" && $0.1 == "1000" }), "GET /share.zip 200 + Content-Length + Accept-Ranges")
+let zipPart = ShareNet.handle(request: reqZip, code: "123456", info: inf, zipBytes: 1000, allowBody: true)
+check(zipPart.status == 206 && zipPart.fileOffset == 0 && zipPart.fileLength == 10 && zipPart.headers.contains(where: { $0.0 == "Content-Range" && $0.1 == "bytes 0-9/1000" }), "GET /share.zip Range → 206")
+let zipHead = ShareNet.parseRequest(Data("HEAD /share.zip HTTP/1.1\r\nX-SV-Code: 123456\r\n\r\n".utf8))!
+let zipH = ShareNet.handle(request: zipHead, code: "123456", info: inf, zipBytes: 1000, allowBody: true)
+check(zipH.status == 200 && zipH.fileLength == 0 && zipH.headers.contains(where: { $0.0 == "Content-Length" && $0.1 == "1000" }), "HEAD /share.zip has Content-Length and no body")
+let u = ShareNet.shareURL(host: "192.168.1.8", port: 8770, code: "654321")
+check(u.absoluteString == "http://192.168.1.8:8770/share.zip?code=654321" && ShareNet.parseShareURL(u)?.code == "654321" && ShareNet.parseShareURL(u)?.port == 8770, "share URL + QR target")
+check(ShareNet.parseAddress("192.168.1.8:8770", code: "654321")?.host == "192.168.1.8" && ShareNet.parseAddress("http://10.0.0.2:9000/share.zip?code=111222", code: "")?.code == "111222", "typed address + code")
+var idxP = VaultIndex(); idxP.items = [st("a", mod: 1), st("b", mod: 1, fav: true)]
+check(SharePick.all.itemIds(idxP).count == 2 && SharePick.favourites.itemIds(idxP) == ["b"] && SharePick.selected(["a", "nope"]).itemIds(idxP) == ["a"] && !SharePick.all.job(idxP).full, "share pick: All / Favourites / Selected, partial zip (no settings, no tombstones)")
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

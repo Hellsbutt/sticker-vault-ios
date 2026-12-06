@@ -4,6 +4,14 @@ import Foundation
 /// - Items: newest modifiedAt wins; deletes travel as tombstones (kept 180 days) and win over older edits.
 /// - Favourite flag has its own clock: newest favouriteAt wins; a tie keeps it a favourite.
 /// - Folders: union by id, newest name wins. Recent: merged, local first, max 40.
+public enum MergePolicy: String, Equatable {
+    /// Backup restore: newest modifiedAt wins (existing behaviour).
+    case backup
+    /// Wi-Fi share from a friend: never overwrite a sticker the receiver already has (by id or hash), so their
+    /// manual tags and Favourites stay put. Remote tombstones are ignored.
+    case share
+}
+
 public enum VaultMerge {
     public static let tombstoneDays = 180.0
     public static let recentMax = 40
@@ -30,19 +38,22 @@ public enum VaultMerge {
         return r
     }
 
-    public static func merge(local: VaultIndex, remote incoming: VaultIndex, now: Date = Date()) -> (index: VaultIndex, newIds: [String]) {
+    public static func merge(local: VaultIndex, remote incoming: VaultIndex, now: Date = Date(), policy: MergePolicy = .backup) -> (index: VaultIndex, newIds: [String]) {
         let remote = mapFoldersByName(local: local, remote: incoming)
         var out = local
         var tombs = local.tombstones
-        for (k, v) in remote.tombstones { if let l = tombs[k] { tombs[k] = max(l, v) } else { tombs[k] = v } }
+        if policy == .backup {
+            for (k, v) in remote.tombstones { if let l = tombs[k] { tombs[k] = max(l, v) } else { tombs[k] = v } }
+        }
         tombs = tombs.filter { now.timeIntervalSince($0.value) < tombstoneDays * 86400 }
 
         var byId = Dictionary(uniqueKeysWithValues: local.items.map { ($0.id, $0) })
         var newIds: [String] = []
         let localHashes = Set(local.items.map(\.hash))
         for r in remote.items {
-            if let t = tombs[r.id], t >= r.modifiedAt { continue }
+            if policy == .backup, let t = tombs[r.id], t >= r.modifiedAt { continue }
             if var l = byId[r.id] {
+                if policy == .share { continue }          // keep the receiver's tags, Favourites, everything
                 let fav: (Bool, Date)
                 if r.favouriteAt > l.favouriteAt { fav = (r.favourite, r.favouriteAt) }
                 else if r.favouriteAt < l.favouriteAt { fav = (l.favourite, l.favouriteAt) }
@@ -61,7 +72,7 @@ public enum VaultMerge {
 
         var folders = Dictionary(uniqueKeysWithValues: local.folders.map { ($0.id, $0) })
         for f in remote.folders {
-            if let l = folders[f.id] { if (f.modifiedAt ?? f.createdAt) > (l.modifiedAt ?? l.createdAt) { folders[f.id] = f } }
+            if folders[f.id] != nil { if policy == .backup, let l = folders[f.id], (f.modifiedAt ?? f.createdAt) > (l.modifiedAt ?? l.createdAt) { folders[f.id] = f } }
             else { folders[f.id] = f }
         }
         out.folders = (local.folders.map(\.id) + remote.folders.map(\.id).filter { id in !local.folders.contains { $0.id == id } }).compactMap { folders[$0] }

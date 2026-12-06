@@ -21,6 +21,7 @@ struct VaultScreen: View {
     @State private var renaming: Folder?
     @State private var moveSheet = false
     @State private var shareItems: [Any]?
+    @State private var wifiPick: SharePick?
     @Namespace private var glassNS
 
     var title: String { kind == .vault ? "Sticker Vault" : kind == .favourites ? "Favourites" : "Recent" }
@@ -85,6 +86,9 @@ struct VaultScreen: View {
         .onChange(of: photoItems) { items in loadPhotos(items) }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.importTypes, allowsMultipleSelection: true) { r in loadFiles(r) }
         .sheet(isPresented: Binding(get: { shareItems != nil }, set: { if !$0 { shareItems = nil } })) { ShareSheet(items: shareItems ?? []).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: Binding(get: { wifiPick != nil }, set: { if !$0 { wifiPick = nil } })) {
+            NavigationStack { WiFiSendScreen(initial: wifiPick).environmentObject(model).toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { wifiPick = nil } } } }
+        }
     }
 
     func withDialogs<V: View>(_ v: V) -> some View {
@@ -175,6 +179,7 @@ struct VaultScreen: View {
             Spacer()
             Button { moveSheet = true } label: { Image(systemName: "folder") }
             Button { Task { let m = await PhotosExport.export(chosen()); model.show(m, symbol: "photo.fill"); endSelect() } } label: { Image(systemName: "photo.badge.plus") }
+            Button { wifiPick = .selected(Array(selection)) } label: { Image(systemName: "wifi") }
             Button { shareItems = chosen().map { model.store.shareURL($0) } } label: { Image(systemName: "square.and.arrow.up") }
             Button(role: .destructive) { model.store.delete(Array(selection)); endSelect() } label: { Image(systemName: "trash") }.foregroundColor(.danger)
         }

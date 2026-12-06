@@ -109,7 +109,7 @@ public enum ImageKit {
 
 /// Puts a sticker on the clipboard the way chat apps (Snapchat, WhatsApp, iMessage) accept it.
 public enum StickerClipboard {
-    public static func copy(_ url: URL, animated: Bool) -> Bool { copyCounting(url, animated: animated, expiry: SVSettings.clipTimer.seconds) != nil }
+    public static func copy(_ url: URL, animated: Bool) -> Bool { copyCounting(url, animated: animated, expiry: TimeInterval(SVSettings.clipSeconds)) != nil }
 
     /// Copies with .localOnly and an expiry; returns the pasteboard changeCount right after (to know later if it's still ours).
     public static func copyCounting(_ url: URL, animated: Bool, expiry: TimeInterval) -> Int? {
@@ -123,7 +123,9 @@ public enum StickerClipboard {
             let kind = ImageKit.sniff(data)?.kind
             item = [kind == "jpeg" ? UTType.jpeg.identifier : UTType.png.identifier: data]
         }
-        UIPasteboard.general.setItems([item], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(expiry)])
+        var opts: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if ClipTimer.expiresClipboard(Int(expiry.rounded())) { opts[.expirationDate] = Date().addingTimeInterval(expiry) }
+        UIPasteboard.general.setItems([item], options: opts)
         return UIPasteboard.general.changeCount
     }
 }

@@ -66,8 +66,32 @@ public enum SVSettings {
     public static var glass: Double { get { GlassLevel.clamp(d.object(forKey: "glassLevel") as? Double ?? GlassLevel.normal) } set { d.set(GlassLevel.clamp(newValue), forKey: "glassLevel") } }
     /// Bumped on every appearance change so the keyboard and share extension know to refresh.
     public static var themeStamp: Double { get { d.double(forKey: "themeStamp") } set { d.set(newValue, forKey: "themeStamp") } }
-    /// How long a copied sticker stays on the clipboard (keyboard countdown + UIPasteboard expiry).
-    public static var clipTimer: ClipTimer { get { ClipTimer(rawValue: d.integer(forKey: "clipTimer")) ?? .default } set { d.set(newValue.rawValue, forKey: "clipTimer") } }
+    /// Clipboard lifetime in seconds (0 = no zoom countdown, no auto-clear, no pasteboard expiry). Missing key = 30 s.
+    public static var clipSeconds: Int {
+        get { d.object(forKey: "clipTimer") == nil ? ClipTimer.defaultSeconds : ClipTimer.clamp(d.integer(forKey: "clipTimer")) }
+        set { d.set(ClipTimer.clamp(newValue), forKey: "clipTimer") }
+    }
+    public static var clipTimer: ClipTimer {
+        get { ClipTimer.preset(for: clipSeconds) ?? .default }
+        set { clipSeconds = newValue.rawValue }
+    }
+    /// Hold-to-send duration (default 1.5 s). The haptic/halo arm point scales with it.
+    public static var holdSend: TimeInterval {
+        get { SendGesture.clampHold(d.object(forKey: "holdSend") as? Double ?? SendGesture.holdSend) }
+        set { d.set(SendGesture.clampHold(newValue), forKey: "holdSend") }
+    }
+    public static var holdArm: TimeInterval { SendGesture.holdArm(for: holdSend) }
+    /// Window for the second tap in double-tap mode (default 0.4 s).
+    public static var doubleTapGap: TimeInterval {
+        get { SendGesture.clampGap(d.object(forKey: "doubleTapGap") as? Double ?? SendGesture.doubleTapGap) }
+        set { d.set(SendGesture.clampGap(newValue), forKey: "doubleTapGap") }
+    }
+    /// Apple Intelligence emotion-tag cap, in minutes (default 8).
+    public static var emotionBudgetMin: Int {
+        get { d.object(forKey: "emotionBudgetMin") == nil ? EmotionBudget.default : EmotionBudget.clamp(d.integer(forKey: "emotionBudgetMin")) }
+        set { d.set(EmotionBudget.clamp(newValue), forKey: "emotionBudgetMin") }
+    }
+    public static var emotionBudget: TimeInterval { EmotionBudget.seconds(emotionBudgetMin) }
     /// Detailed explicit/style tags from the on-device JoyTag / WD models (default on).
     public static var detailedTags: Bool { get { d.object(forKey: "detailedTags") as? Bool ?? true } set { d.set(newValue, forKey: "detailedTags") } }
     public static var onlineTags: Bool { get { d.bool(forKey: "onlineTags") } set { d.set(newValue, forKey: "onlineTags") } }
@@ -81,10 +105,10 @@ public enum SVSettings {
     /// Settings exported in backups (never the Cloud Vision key, which lives in the Keychain).
     public static func exportDict() -> [String: Any] {
         ["sendMode": sendMode.rawValue, "haptics": haptics, "keySound": keySound, "autocorrect": autocorrect,
-         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "animatePreviews": animatePreviews, "autoTagNew": autoTagNew, "emotionTags": emotionTags, "haloTheme": haloTheme, "glassLevel": glass, "clipTimer": clipTimer.rawValue, "detailedTags": detailedTags, "themeHex": themeHex.map { ThemeMath.hexString($0) } ?? "", "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
+         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "animatePreviews": animatePreviews, "autoTagNew": autoTagNew, "emotionTags": emotionTags, "haloTheme": haloTheme, "glassLevel": glass, "clipTimer": clipSeconds, "holdSend": holdSend, "doubleTapGap": doubleTapGap, "emotionBudgetMin": emotionBudgetMin, "detailedTags": detailedTags, "themeHex": themeHex.map { ThemeMath.hexString($0) } ?? "", "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
     }
     public static func importDict(_ x: [String: Any]) {
-        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "animatePreviews", "autoTagNew", "emotionTags", "haloTheme", "glassLevel", "clipTimer", "detailedTags", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
+        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "animatePreviews", "autoTagNew", "emotionTags", "haloTheme", "glassLevel", "clipTimer", "holdSend", "doubleTapGap", "emotionBudgetMin", "detailedTags", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
         if let h = x["themeHex"] as? String { themeHex = ThemeMath.parseHex(h) }
     }
 }

@@ -403,7 +403,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         switch SVSettings.sendMode {
         case .tap: send(s, cell: cell)
         case .doubleTap:
-            if doubleTap.tap(s.id, at: CACurrentMediaTime()) {
+            if doubleTap.tap(s.id, at: CACurrentMediaTime(), gap: SVSettings.doubleTapGap) {
                 // Second tap: close the ring, then copy + zoom.
                 let c = (halfRing?.id == s.id ? halfRing?.cell : nil) ?? cell
                 halfRing?.unwind.cancel(); halfRing = nil
@@ -434,7 +434,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
             PortalSparks.shared.stopAndDetach(after: 0.5)
         }
         halfRing = (s.id, cell, work)
-        DispatchQueue.main.asyncAfter(deadline: .now() + SelectionRing.doubleTapWindow + 0.05, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + SVSettings.doubleTapGap + 0.05, execute: work)
     }
     private func cancelHalfRing() {
         guard let h = halfRing else { return }
@@ -503,9 +503,10 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
 
     @objc private func holdTick() {
         let elapsed = CACurrentMediaTime() - holdStart
-        // The ring draws in step with the hold duration (full at SendGesture.holdSend), embers at its head.
-        let p = SelectionRing.holdProgress(elapsed)
-        if !holdArmed, elapsed >= SendGesture.holdArm { holdArmed = true; impact(.medium) }
+        let holdFor = SVSettings.holdSend
+        // The ring draws in step with the configured hold duration, embers at its head.
+        let p = SelectionRing.holdProgress(elapsed, duration: holdFor)
+        if !holdArmed, elapsed >= SVSettings.holdArm { holdArmed = true; impact(.medium) }
         if let c = holdCell {
             c.setHalo(CGFloat(p))
             PortalSparks.shared.follow(c.layer, at: c.ringPoint(CGFloat(p)), intensity: Float(0.4 + 0.6 * p))
@@ -521,13 +522,26 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         guard hasFullAccess else {
             toast("Turn on Allow Full Access: Settings › General › Keyboard › Keyboards › Sticker Vault", seconds: 4); return
         }
-        let expiry = SVSettings.clipTimer.seconds
+        let secs = SVSettings.clipSeconds
+        let expiry = TimeInterval(secs)
         guard let count = StickerClipboard.copyCounting(store.shareURL(s), animated: s.animated, expiry: expiry) else {
             cell?.animateHalo(to: 0, duration: 0.2); PortalSparks.shared.stopAndDetach(); toast("Couldn't read that sticker"); return
         }
         store.markUsed(s.id)
         if SVSettings.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
-        presentZoom(s, cell: cell, expiry: expiry, changeCount: count)
+        if ClipTimer.usesZoom(secs) {
+            presentZoom(s, cell: cell, expiry: expiry, changeCount: count)
+        } else {
+            // 0 s: no zoom, no auto-clear; a brief halo flash is enough confirmation (the toast still shows).
+            if let c = cell {
+                c.setHalo(1)
+                UIView.animate(withDuration: 0.12, animations: { c.transform = CGAffineTransform(scaleX: 1.08, y: 1.08) }) { _ in
+                    SVAnim.spring { c.transform = .identity }
+                    UIView.animate(withDuration: 0.35, delay: 0.15) { c.halo.opacity = 0 } completion: { _ in c.setHalo(nil); c.halo.opacity = 1 }
+                }
+            }
+            PortalSparks.shared.stopAndDetach(after: 0.4)
+        }
         toast("Copied ✓  Tap the message box › Paste")
     }
 

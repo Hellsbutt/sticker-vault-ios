@@ -70,6 +70,9 @@
 	<key>ITSAppUsesNonExemptEncryption</key><false/>
 	<key>NSPhotoLibraryUsageDescription</key><string>Sticker Vault saves your stickers into a “Sticker Vault” album so you can add them to Snapchat's sticker drawer.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key><string>Sticker Vault saves stickers to Photos when you export them.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Sticker Vault finds friends on your Wi-Fi so you can send and receive stickers without the internet.</string>
+	<key>NSBonjourServices</key><array><string>_stickervault._tcp</string></array>
+	<key>NSCameraUsageDescription</key><string>Sticker Vault reads a friend's share QR code so you can receive their stickers over Wi-Fi.</string>
 	<key>DTPlatformName</key><string>iphoneos</string>
 	<key>DTPlatformVersion</key><string>26.5</string>
 	<key>DTSDKName</key><string>iphoneos26.5</string>

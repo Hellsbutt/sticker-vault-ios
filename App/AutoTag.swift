@@ -134,7 +134,7 @@ enum AutoTagEngine {
                 let started = Date()
                 for s in slice {
                     if flag.isSet { sum.cancelled = true; break }
-                    if Date().timeIntervalSince(started) > refineBudget { break }
+                    if Date().timeIntervalSince(started) > SVSettings.emotionBudget { break }
                     if ProcessInfo.processInfo.thermalState.rawValue >= 2 { try? await Task.sleep(nanoseconds: 3_000_000_000) }
                     if let e = await EmotionLM.tags(from: s.offlineTags), !e.isEmpty { emo[s.id] = e; sum.refined += 1 }
                     refined.insert(s.id); n += 1

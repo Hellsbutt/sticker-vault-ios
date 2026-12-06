@@ -21,7 +21,10 @@ struct SettingsScreen: View {
     @State private var animPrev = SVSettings.animatePreviews
     @State private var autoTagNew = SVSettings.autoTagNew
     @State private var emotion = SVSettings.emotionTags
-    @State private var clipTimer = SVSettings.clipTimer
+    @State private var clipSeconds = SVSettings.clipSeconds
+    @State private var holdSend = SVSettings.holdSend
+    @State private var doubleTapGap = SVSettings.doubleTapGap
+    @State private var emotionBudget = SVSettings.emotionBudgetMin
     @State private var detailed = SVSettings.detailedTags
     @ObservedObject private var center = BackupCenter.shared
     @State private var online = SVSettings.onlineTags
@@ -42,12 +45,41 @@ struct SettingsScreen: View {
                 Section {
                     Picker("Gesture", selection: $sendMode) { ForEach(SendMode.allCases, id: \.self) { Text($0.title).tag($0) } }
                         .onChange(of: sendMode) { SVSettings.sendMode = $0 }
-                    Picker("Clipboard timer", selection: $clipTimer) { ForEach(ClipTimer.allCases, id: \.self) { Text($0.title).tag($0) } }
-                        .onChange(of: clipTimer) { SVSettings.clipTimer = $0 }
+                    TimeSlider(title: "Hold duration", value: $holdSend, range: SendGesture.holdRange, step: SendGesture.holdStep,
+                               format: { String(format: "%.2g s", $0) }, presets: SendGesture.holdPresets.map { (String(format: "%.2g s", $0), $0) })
+                        .onChange(of: holdSend) { SVSettings.holdSend = $0 }
+                    TimeSlider(title: "Double-tap window", value: $doubleTapGap, range: SendGesture.doubleTapRange, step: SendGesture.doubleTapStep,
+                               format: { String(format: "%.2g s", $0) }, presets: SendGesture.doubleTapPresets.map { (String(format: "%.2g s", $0), $0) })
+                        .onChange(of: doubleTapGap) { SVSettings.doubleTapGap = $0 }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Clipboard timer")
+                            Spacer()
+                            Text(ClipTimer.sliderPinned(clipSeconds) ? ClipTimer.title(clipSeconds) : (clipSeconds == 0 ? "Off" : "\(clipSeconds) s"))
+                                .foregroundColor(.secondary).monospacedDigit()
+                        }
+                        Picker("Clipboard timer", selection: $clipSeconds) {
+                            ForEach(ClipTimer.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
+                        }
+                        .labelsHidden().pickerStyle(.segmented)
+                        .onChange(of: clipSeconds) { if ClipTimer.preset(for: $0) != nil { SVSettings.clipSeconds = $0 } }
+                        // 0…30 s slider. A preset longer than 30 s pins the thumb at 30 and the label shows the preset.
+                        Slider(value: Binding(
+                            get: { Double(ClipTimer.sliderValue(clipSeconds)) },
+                            set: { clipSeconds = Int($0.rounded()); SVSettings.clipSeconds = clipSeconds }
+                        ), in: 0...Double(ClipTimer.sliderMax), step: 1)
+                        if clipSeconds == 0 {
+                            Text("Copied stickers stay on the clipboard until you copy something else. No zoom countdown.")
+                                .font(.caption).foregroundColor(.secondary)
+                        } else if ClipTimer.sliderPinned(clipSeconds) {
+                            Text("Slider goes to 30 s · using \(ClipTimer.title(clipSeconds)). Drag to pick 0–30 s.")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    }
                     Toggle("Animate previews", isOn: $animPrev).onChange(of: animPrev) { SVSettings.animatePreviews = $0 }
                     Toggle("Animated stickers paste as GIF", isOn: $animGIF).onChange(of: animGIF) { SVSettings.animatedAsGIF = $0 }
                     Toggle("Haptics", isOn: $haptics).onChange(of: haptics) { SVSettings.haptics = $0 }
-                } header: { Text("Sending") } footer: { Text("Hold: the ring draws as you hold and copies at 1.5 s. Double tap: first tap draws half the ring, second tap copies. The copied sticker zooms up; its ring and the corner counter run down the clipboard timer, then the clipboard is cleared (only if it still holds that sticker). Tap the zoom to close it early. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
+                } header: { Text("Sending") } footer: { Text("Hold: the ring draws as you hold and copies at the hold duration (default 1.5 s). Double tap: first tap draws half the ring; the second within the window copies. When the clipboard timer is on, the copied sticker zooms up and the ring counts down, then the clipboard is cleared (only if it still holds that sticker). 0 s skips the zoom and leaves the sticker on the clipboard. Tap the zoom to close it early. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
                 Section {
                     Button { BackupCenter.shared.autoTag(all: true) } label: {
                         row("sparkles", "Auto-tag all untagged", model.untaggedCount > 0 ? "\(model.untaggedCount) waiting" : "All done")
@@ -56,11 +88,19 @@ struct SettingsScreen: View {
                         .disabled(center.isTagging || center.running != nil)
                     Toggle("Auto-tag new imports", isOn: $autoTagNew).onChange(of: autoTagNew) { SVSettings.autoTagNew = $0 }
                     Toggle("Emotion tags (Apple Intelligence)", isOn: $emotion).onChange(of: emotion) { SVSettings.emotionTags = $0 }
+                    if emotion {
+                        TimeSlider(title: "Emotion-tag time cap", value: Binding(
+                            get: { Double(emotionBudget) },
+                            set: { emotionBudget = Int($0.rounded()); SVSettings.emotionBudgetMin = emotionBudget }
+                        ), range: Double(EmotionBudget.range.lowerBound)...Double(EmotionBudget.range.upperBound), step: 1,
+                                   format: { EmotionBudget.title(Int($0.rounded())) },
+                                   presets: EmotionBudget.presets.map { (EmotionBudget.title($0), Double($0)) })
+                    }
                     if DetailedTagger.isBundled {
                         Toggle("Detailed tags (explicit & style)", isOn: $detailed).onChange(of: detailed) { SVSettings.detailedTags = $0 }
                     }
                 } header: { Text("Offline tags") } footer: {
-                    Text("Tags come from the picture, words on it, faces and animals, using the iPhone's own Vision engine. Nothing leaves the phone. " + (DetailedTagger.isBundled ? "Detailed tags add a rating (safe, suggestive or explicit) plus acts, outfits, poses and art style from two on-device taggers (JoyTag and WD v3); tags that suggest a minor are never added, and such stickers get no detailed tags at all. The first run prepares the models once (about a minute). " : "") + "It runs several stickers at a time, backs off when the phone gets warm, and keeps what's finished if you cancel. Your own tags and removed tags are never changed. " + (EmotionLM.unavailableReason.map { "Emotion tags are off here: \($0)" } ?? "Apple Intelligence adds up to 6 emotion/meme tags like laughing or sarcastic (up to 8 minutes per run; run again to continue)."))
+                    Text("Tags come from the picture, words on it, faces and animals, using the iPhone's own Vision engine. Nothing leaves the phone. " + (DetailedTagger.isBundled ? "Detailed tags add a rating (safe, suggestive or explicit) plus acts, outfits, poses and art style from two on-device taggers (JoyTag and WD v3); tags that suggest a minor are never added, and such stickers get no detailed tags at all. The first run prepares the models once (about a minute). " : "") + "It runs several stickers at a time, backs off when the phone gets warm, and keeps what's finished if you cancel. Your own tags and removed tags are never changed. " + (EmotionLM.unavailableReason.map { "Emotion tags are off here: \($0)" } ?? "Apple Intelligence adds up to 6 emotion/meme tags like laughing or sarcastic (up to the time cap per run (default 8 minutes); run again to continue)."))
                 }
                 Section {
                     Toggle("Autocorrect", isOn: $autocorrect).onChange(of: autocorrect) { SVSettings.autocorrect = $0 }
@@ -84,6 +124,10 @@ struct SettingsScreen: View {
                 } header: { Text("Online tags (optional)") } footer: {
                     Text(SVSettings.onlineStatus.isEmpty ? "Uses your own key (labels, web entities, text). Favourites are never changed without your review. The key is kept in the iPhone Keychain and never backed up." : SVSettings.onlineStatus)
                 }
+                Section {
+                    NavigationLink { WiFiSendScreen() } label: { row("wifi", "Share over Wi-Fi", "All, Favourites or selected") }
+                    NavigationLink { WiFiReceiveScreen() } label: { row("arrow.down.circle", "Receive over Wi-Fi", "Nearby or QR") }
+                } header: { Text("Wi-Fi") } footer: { Text("Send stickers to a friend on the same Wi-Fi — iPhone or Android. They merge into the other vault; stickers already there, and their tags and Favourites, are never overwritten. A 6-digit code (or the QR) keeps the transfer just between you. Stay on the same network; no internet is used.") }
                 Section {
                     Button { BackupCenter.shared.export() } label: { row("externaldrive.badge.icloud", "Export backup…", SVSettings.lastBackup.map { "Last: " + $0.formatted(date: .abbreviated, time: .shortened) }) }
                     Button { restoring = true } label: { row("arrow.down.doc", "Restore / merge a backup…", nil) }
@@ -244,5 +288,36 @@ struct SnapchatGuide: View {
             }
         }
         .font(.callout).navigationTitle("Snapchat")
+    }
+}
+
+/// A labelled slider with optional preset chips, used for every time-related setting.
+struct TimeSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double = 1
+    var format: (Double) -> String
+    var presets: [(String, Double)] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(format(value)).foregroundColor(.secondary).monospacedDigit()
+            }
+            if !presets.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(presets, id: \.1) { p in
+                        Button(p.0) { value = p.1 }
+                            .buttonStyle(.bordered)
+                            .tint(abs(value - p.1) < step / 2 ? Color.brand : Color.secondary)
+                            .controlSize(.small)
+                    }
+                }
+            }
+            Slider(value: $value, in: range, step: step)
+        }
     }
 }

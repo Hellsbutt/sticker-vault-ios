@@ -32,6 +32,7 @@ public enum BackupRestore {
                                commit: ((inout VaultIndex) -> [String]) -> [String],
                                fileURL: (String) -> URL,
                                freeSpace: Int64? = nil,
+                               policy: MergePolicy = .backup,
                                progress: (UInt64, UInt64) -> Bool = { _, _ in true }) throws -> Result {
         let byName = Dictionary(zip.entries.filter { !$0.isDirectory }.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         guard let me = byName[manifestName] else { throw NotABackup() }
@@ -39,7 +40,7 @@ public enum BackupRestore {
         let settings = try byName[settingsName].map { try zip.data($0, limit: 16 << 20) }
 
         // What would be added right now.
-        let tentative = VaultMerge.merge(local: current(), remote: remote).newIds
+        let tentative = VaultMerge.merge(local: current(), remote: remote, policy: policy).newIds
         let remoteById = Dictionary(remote.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var wanted: [(rel: String, entry: ZipReader.Entry)] = []
         for id in tentative {
@@ -88,7 +89,7 @@ public enum BackupRestore {
             let keep = Set(r.items.map(\.id))
             r.recent = r.recent.filter { keep.contains($0) }
             r.pendingReview = r.pendingReview.filter { keep.contains($0.stickerId) }
-            let (merged, newIds) = VaultMerge.merge(local: i, remote: r)
+            let (merged, newIds) = VaultMerge.merge(local: i, remote: r, policy: policy)
             i = merged
             return newIds
         }

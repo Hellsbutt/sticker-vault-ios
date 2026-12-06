@@ -4,8 +4,36 @@ import Foundation
 public enum ClipTimer: Int, CaseIterable, Codable {
     case s15 = 15, s30 = 30, m1 = 60, m2 = 120, m5 = 300
     public static let `default` = ClipTimer.s30
+    public static let defaultSeconds = 30
+    /// Slider is 0…30 s in 1 s steps. Presets longer than 30 s pin the thumb at the max and show the preset.
+    public static let sliderMax = 30
     public var seconds: TimeInterval { TimeInterval(rawValue) }
-    public var title: String { rawValue < 60 ? "\(rawValue) s" : "\(rawValue / 60) min" }
+    public var title: String { Self.title(rawValue) }
+    public static func title(_ s: Int) -> String {
+        if s <= 0 { return "Off" }
+        if s < 60 { return "\(s) s" }
+        if s % 60 == 0 { return "\(s / 60) min" }
+        return "\(s / 60) min \(s % 60) s"
+    }
+    public static func clamp(_ s: Int) -> Int { max(0, min(s5Max, s)) }
+    public static var s5Max: Int { ClipTimer.m5.rawValue }
+    /// Thumb position on the 0…30 s slider (pinned at 30 when a longer preset is in use).
+    public static func sliderValue(_ s: Int) -> Int { min(max(0, s), sliderMax) }
+    public static func sliderPinned(_ s: Int) -> Bool { s > sliderMax }
+    /// 0 s: copy with no zoom countdown and no auto-clear (the clipboard keeps the sticker until something else is copied).
+    public static func usesZoom(_ s: Int) -> Bool { s > 0 }
+    public static func expiresClipboard(_ s: Int) -> Bool { s > 0 }
+    public static func preset(for s: Int) -> ClipTimer? { ClipTimer(rawValue: s) }
+}
+
+/// Emotion-tag time cap (Apple Intelligence phase). Slider 1…15 min, default 8 (the original cap).
+public enum EmotionBudget {
+    public static let `default` = 8
+    public static let range = 1...15
+    public static let presets = [4, 8, 15]
+    public static func clamp(_ m: Int) -> Int { min(max(m, range.lowerBound), range.upperBound) }
+    public static func seconds(_ m: Int) -> TimeInterval { TimeInterval(clamp(m) * 60) }
+    public static func title(_ m: Int) -> String { "\(clamp(m)) min" }
 }
 
 /// Pure rules for the keyboard selection ring and the zoomed-sticker countdown (unit-tested on Linux).
