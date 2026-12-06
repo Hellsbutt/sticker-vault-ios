@@ -385,6 +385,75 @@ var cnt = 0, tot = 0
 for _ in 0..<40 where AnimPlan.canStart(activePlayers: cnt, usedBytes: tot, adding: big.bytes) { cnt += 1; tot += big.bytes }
 check(big.animate && tot <= AnimPlan.budgetBytes && cnt >= 1, "worst-case 1264² stickers: \(cnt) players, \(tot >> 20) MB (budget cap holds)")
 check(AnimPlan.frame(at: 0, delays: [0.1, 0.2, 0.1]) == 0 && AnimPlan.frame(at: 0.15, delays: [0.1, 0.2, 0.1]) == 1 && AnimPlan.frame(at: 0.35, delays: [0.1, 0.2, 0.1]) == 2 && AnimPlan.frame(at: 0.41, delays: [0.1, 0.2, 0.1]) == 0, "frame clock follows each frame's own delay and loops")
+
+// ---- v3.1.3: offline tagging rules ----
+check(TagMap.friendly("water_bottle") == "water bottle" && TagMap.friendly("structure") == nil && TagMap.friendly("people") == "person" && TagMap.friendly("x") == nil, "vision identifiers map to friendly tags, generic ones dropped")
+var ev = TagMap.Evidence()
+ev.addLabel("cat", 0.9); ev.addLabel("cat", 0.4); ev.addLabel("structure", 0.95); ev.addLabel("indoor", 0.8); ev.addLabel("couch", 0.65); ev.addLabel("blur", 0.3)
+ev.addAnimal("Cat", 0.8); ev.faces = 0; ev.text = "THE funny cat says LOL 2024!"
+let evTags = TagMap.tags(ev)
+check(evTags == ["cat", "couch", "funny", "says", "lol"], "tags from labels + animals + OCR, deduped, stopwords out: \(evTags)")
+var ev2 = TagMap.Evidence(); ev2.faces = 3
+check(TagMap.tags(ev2) == ["faces", "group", "people"], "several faces → group tags")
+var ev3 = TagMap.Evidence(); ev3.addLabel("dog", 0.5); ev3.addLabel("grass", 0.4); ev3.addLabel("tree", 0.37); ev3.addLabel("leaf", 0.36); ev3.addLabel("noise", 0.2)
+check(TagMap.tags(ev3) == ["dog", "grass", "tree"], "low-confidence stickers keep their best 3 labels: \(TagMap.tags(ev3))")
+check(TagMap.tags(TagMap.Evidence()).isEmpty, "nothing recognised → no tags")
+var evBig = TagMap.Evidence(); for i in 0..<40 { evBig.addLabel("label\(i)", 0.9) }; evBig.text = (0..<30).map { "word\($0)abc" }.joined(separator: " ")
+check(TagMap.tags(evBig).count <= TagMap.maxTags, "tag count capped")
+// merge with manual / removed tags + backup manifest round trip
+var tagged = st("t1", mod: 100)
+tagged.manualTags = ["mine"]; tagged.removedTags = ["couch"]; tagged.offlineTags = ["old"]
+let retag = TagMap.apply(tagged, auto: ["Cat", "couch", "cat", "  "], now: Date(timeIntervalSince1970: 500))
+check(retag.offlineTags == ["cat", "couch"] && retag.manualTags == ["mine"] && retag.removedTags == ["couch"] && retag.offlineTagged && retag.modifiedAt == Date(timeIntervalSince1970: 500), "retag replaces only auto tags, keeps manual + removed")
+check(TagText.effective(offline: retag.offlineTags, online: [], manual: retag.manualTags, removed: retag.removedTags, folder: nil) == ["mine", "cat"], "removed auto tag stays hidden, manual first")
+let emoAdded = TagMap.adding(["laughing", "cat", "love"], to: retag)
+check(emoAdded.offlineTags == ["cat", "couch", "laughing", "love"], "emotion tags append to auto tags without duplicates: \(emoAdded.offlineTags)")
+var tIdx = VaultIndex(); tIdx.items = [retag]
+let tManifest = try! isoEnc.encode(tIdx)
+let tJSON = try! JSONSerialization.jsonObject(with: tManifest) as! [String: Any]
+let tItem = (tJSON["items"] as! [[String: Any]])[0]
+check((tItem["offlineTags"] as? [String]) == ["cat", "couch"] && (tItem["manualTags"] as? [String]) == ["mine"] && (tItem["removedTags"] as? [String]) == ["couch"] && tItem["offlineTagged"] as? Bool == true, "manifest fields match Android's (offlineTags/manualTags/removedTags/offlineTagged)")
+let tBack = try! isoDec.decode(VaultIndex.self, from: tManifest)
+check(tBack.items[0].offlineTags == retag.offlineTags && tBack.items[0].manualTags == ["mine"], "tags survive a manifest round trip")
+// Android → iOS: tags from the Android fixture survive merge; a newer iOS retag wins, manual stays
+if let (aAll2, _) = readAndroid("android-3.2.1-everything.zip") {
+    check(aAll2.items.contains { !$0.offlineTags.isEmpty || !$0.manualTags.isEmpty }, "android fixture carries tags")
+    var iosSide = aAll2
+    let target = iosSide.items[0]
+    iosSide.items[0] = TagMap.apply(target, auto: ["vision tag"], now: Date(timeIntervalSinceNow: 3600))
+    let (m1, _) = VaultMerge.merge(local: aAll2, remote: iosSide)
+    check(m1.items[0].offlineTags == ["vision tag"] && m1.items[0].manualTags == target.manualTags, "newer iOS auto-tag wins over Android's on merge, manual tags unchanged")
+    let (m2, _) = VaultMerge.merge(local: iosSide, remote: aAll2)
+    check(m2.items[0].offlineTags == ["vision tag"], "older Android copy doesn't overwrite fresh iOS tags")
+}
+// Apple Intelligence reply parsing
+check(EmotionPrompt.parse("Laughing, sarcastic,  LOVE!\nfacepalm; the") == ["laughing", "sarcastic", "love", "facepalm"], "emotion reply parsed: \(EmotionPrompt.parse("Laughing, sarcastic,  LOVE!\nfacepalm; the"))")
+check(EmotionPrompt.parse("Sure! Here are some tags for this sticker: happy, a very long rambling sentence about feelings, none, 123, tag") == ["happy"], "sentences, junk and banned words filtered")
+check(EmotionPrompt.parse("a, b, c, d, e, f, g, h").count == 0 && EmotionPrompt.parse("joy, rage, awe, fear, calm, glee, love, hope").count == 6, "capped at 6, single letters dropped")
+check(EmotionPrompt.prompt(tags: ["cat", "funny"], text: "LOL the cat").contains("cat, funny") && EmotionPrompt.prompt(tags: ["x1"], text: "").hasSuffix("Emotion and meme tags:"), "prompt built from tags + words")
+// batch planning
+let tb = [st("u1", mod: 1), tagged, retag]
+check(TagBatch.todo(tb, retagAll: false).map(\.id) == ["u1", "t1"] && TagBatch.todo(tb, retagAll: true).count == 3, "batch todo: untagged only, or everything on re-tag")
+check(TagBatch.concurrency(cores: 6, thermal: 0, lowPower: false) == 3 && TagBatch.concurrency(cores: 6, thermal: 1, lowPower: false) == 2 && TagBatch.concurrency(cores: 6, thermal: 2, lowPower: false) == 1
+      && TagBatch.concurrency(cores: 6, thermal: 3, lowPower: false) == 0 && TagBatch.concurrency(cores: 6, thermal: 0, lowPower: true) == 1 && TagBatch.concurrency(cores: 2, thermal: 0, lowPower: false) == 2, "concurrency follows cores, heat and Low Power Mode")
+
+// ---- v3.1.3: theme + glass maths ----
+check(ThemeMath.parseHex("#6d1a2c") == 0x6D1A2C && ThemeMath.parseHex("abc") == 0xAABBCC && ThemeMath.parseHex("#12345") == nil && ThemeMath.parseHex("zzzzzz") == nil && ThemeMath.hexString(0x0A0B0C) == "#0A0B0C", "hex parsing/formatting")
+check(ThemeMath.brand(custom: nil) == ThemeMath.brand(custom: ThemeMath.defaultBrandHex) && ThemeMath.brand(custom: nil).light == 0x6B7A3E && ThemeMath.brand(custom: nil).dark == 0xA9B97A && ThemeMath.brand(custom: nil).softLight == 0xE4E9D3, "default theme is exactly the shipped olive")
+let burg = ThemeMath.brand(custom: 0x6D1A2C)
+check(burg.light == 0x6D1A2C && burg.dark != burg.light && burg.deepLight != burg.light && burg.onBrandLight == 0xFFFFFF, "custom colour derives dark/deep/soft shades")
+check(ThemeMath.brand(custom: 0xF5E663).onBrandLight == 0x1B1E15, "light themes get dark text on brand fills")
+let derivedOlive = RGB(hex: 0x6B7A3E)
+check(abs(Int(derivedOlive.mixed(with: RGB(1, 1, 1), 0.82).hex) - Int(0xE4E9D3)) < 0x050505 && abs(Int(derivedOlive.mixed(with: RGB(0, 0, 0), 0.27).hex) - Int(0x4E5A2E)) < 0x050505, "derivation ratios reproduce the olive's own shades")
+check(ThemeMath.halo(custom: nil, follow: true).ring.light == 0x6D1A2C && ThemeMath.halo(custom: 0x1F6FA8, follow: false).ring.light == 0x6D1A2C && ThemeMath.halo(custom: 0x1F6FA8, follow: true).ring.light == 0x1F6FA8, "halo burgundy unless it follows a custom theme")
+let rgbT = RGB(hex: 0x3A7BD5)
+check(RGB(h: rgbT.hsb.h, s: rgbT.hsb.s, v: rgbT.hsb.v).hex == 0x3A7BD5 && RGB(h: 0, s: 1, v: 1).hex == 0xFF0000 && RGB(h: 1.0 / 3, s: 1, v: 1).hex == 0x00FF00, "HSB ↔ RGB round trip")
+check(ThemeMath.presets.first!.hex == ThemeMath.defaultBrandHex && ThemeMath.presets.contains { $0.hex == ThemeMath.burgundyHex }, "presets include default olive and burgundy")
+check(GlassLevel.style(0.5) == .regular && GlassLevel.frost(0.5) == 0 && GlassLevel.tintScale(0.5) == 1 && GlassLevel.material(0.5) == .ultraThin, "glass default (0.5) is exactly the current look")
+check(GlassLevel.style(0.8) == .clear && GlassLevel.tintScale(1) < 0.4 && GlassLevel.frost(0) == 1 && GlassLevel.tintScale(0) > 1.5 && GlassLevel.material(0.1) == .thick && GlassLevel.material(0.9) == .clearer, "glass slider extremes")
+check(GlassLevel.clamp(-1) == 0 && GlassLevel.clamp(3) == 1, "glass clamp")
+// Settings exported in backups carry the theme/glass keys (Android only reads its own whitelist and ignores the rest)
+check(Credits.madeBy == "Made by Bright" && Credits.telegramURL == (Credits.TELEGRAM_HANDLE.isEmpty ? nil : URL(string: "https://t.me/" + Credits.TELEGRAM_HANDLE)), "credits")
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

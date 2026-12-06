@@ -4,20 +4,27 @@ import SwiftUI
 /// (.glassEffect, GlassEffectContainer, glassEffectID morphing, .glass / .glassProminent button styles);
 /// on iOS 17–25 they fall back to system materials.
 extension View {
-    @ViewBuilder func svGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false) -> some View {
+    /// `level`: Settings › Appearance › Glass (0.5 = the original look). Evaluated at render time; the Appearance preview passes its draft.
+    @ViewBuilder func svGlass<S: Shape>(_ shape: S, tint: Color? = nil, interactive: Bool = false, level: Double = SVSettings.glass) -> some View {
+        let scaled = tint.map { $0.opacity(GlassLevel.tintScale(level)) }
         if #available(iOS 26.0, *) {
-            self.glassEffect(Self.svGlassValue(tint: tint, interactive: interactive), in: shape)
+            self.background { if GlassLevel.frost(level) > 0 { shape.fill(.regularMaterial).opacity(GlassLevel.frost(level)).allowsHitTesting(false) } }
+                .glassEffect(Self.svGlassValue(tint: tint == nil || level == GlassLevel.normal ? tint : scaled, interactive: interactive, level: level), in: shape)
         } else {
-            self.background(.ultraThinMaterial, in: shape)
-                .overlay(shape.fill((tint ?? .clear).opacity(0.22)).allowsHitTesting(false))
+            switch GlassLevel.material(level) {
+            case .thick: self.background(.thickMaterial, in: shape).overlay(shape.fill((tint ?? .clear).opacity(0.22 * GlassLevel.tintScale(level))).allowsHitTesting(false))
+            case .regular: self.background(.regularMaterial, in: shape).overlay(shape.fill((tint ?? .clear).opacity(0.22 * GlassLevel.tintScale(level))).allowsHitTesting(false))
+            case .ultraThin: self.background(.ultraThinMaterial, in: shape).overlay(shape.fill((tint ?? .clear).opacity(0.22 * GlassLevel.tintScale(level))).allowsHitTesting(false))
+            case .clearer: self.background(.ultraThinMaterial.opacity(0.5), in: shape).overlay(shape.fill((tint ?? .clear).opacity(0.22 * GlassLevel.tintScale(level))).allowsHitTesting(false))
+            }
         }
     }
 
-    func svGlass(tint: Color? = nil, interactive: Bool = false) -> some View { svGlass(Capsule(), tint: tint, interactive: interactive) }
+    func svGlass(tint: Color? = nil, interactive: Bool = false) -> some View { svGlass(Capsule(), tint: tint, interactive: interactive, level: SVSettings.glass) }
 
     @available(iOS 26.0, *)
-    static func svGlassValue(tint: Color?, interactive: Bool) -> Glass {
-        var g = Glass.regular
+    static func svGlassValue(tint: Color?, interactive: Bool, level: Double = GlassLevel.normal) -> Glass {
+        var g = GlassLevel.style(level) == .clear ? Glass.clear : Glass.regular
         if let t = tint { g = g.tint(t) }
         if interactive { g = g.interactive() }
         return g

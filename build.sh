@@ -6,8 +6,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
-VERSION="${VERSION:-3.1.2}"
-BUILDNUM="${BUILDNUM:-4}"
+VERSION="${VERSION:-3.1.3}"
+BUILDNUM="${BUILDNUM:-5}"
 L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
 S="$TOP/theos/swift63/usr"; SDK="$TOP/theos/sdks-new/iPhoneOS26.5.sdk"; R="$TOP/theos/swift63-ios-res"
 [ -x "$S/bin/swiftc" ] && [ -d "$SDK" ] && [ -f "$R/module.modulemap" ] || { echo "Run ./setup-sdk26.sh first"; exit 1; }
@@ -22,7 +22,8 @@ SWIFT=( "$S/bin/swiftc" -target arm64-apple-ios17.0 -sdk "$SDK" -resource-dir "$
 
 echo "== App"
 "${SWIFT[@]}" -module-name StickerVault "$HERE"/Shared/*.swift "$HERE"/App/*.swift -o "$APP/StickerVault" \
-  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks
+  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks \
+  -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels -Xlinker -weak_framework -Xlinker FoundationModels
 echo "== Keyboard"
 KB="$APP/PlugIns/StickerVaultKeyboard.appex"; mkdir -p "$KB"
 "${SWIFT[@]}" -application-extension -module-name StickerVaultKeyboard "$HERE"/Shared/*.swift "$HERE"/Keyboard/*.swift -o "$KB/StickerVaultKeyboard" \

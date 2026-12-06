@@ -253,6 +253,20 @@ public final class VaultStore {
         update(id) { s in s.manualTags.removeAll { $0 == t }; if !s.removedTags.contains(t) { s.removedTags.append(t) } }
     }
 
+    /// Persists many auto-tag results with one index rewrite (batch runs flush every few dozen stickers, so Cancel keeps finished work).
+    /// `additive`: append (emotion tags) instead of replacing the on-device tags. Manual and removed tags are never touched.
+    public func applyAutoTags(_ results: [String: [String]], additive: Bool = false) {
+        guard !results.isEmpty else { return }
+        let now = Date()
+        mutate { i in
+            for k in i.items.indices {
+                guard let t = results[i.items[k].id] else { continue }
+                i.items[k] = additive ? TagMap.adding(t, to: i.items[k], now: now) : TagMap.apply(i.items[k], auto: t, now: now)
+            }
+        }
+        didChange()
+    }
+
     // MARK: backup / restore
     /// Approximate packed size of a sticker (original + companion; media is stored uncompressed).
     public func backupSize(_ s: Sticker) -> Int64 {

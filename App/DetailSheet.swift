@@ -50,8 +50,12 @@ struct DetailSheet: View {
                             .onSubmit(addTag).padding(.horizontal, 14).padding(.vertical, 10).background(Capsule().fill(Color.surface2))
                         Button(action: addTag) { Image(systemName: "plus.circle.fill").font(.system(size: 28)) }.disabled(newTag.isEmpty)
                     }
-                    if !s.offlineTagged { Label("Tagging on your iPhone…", systemImage: "sparkles").font(.caption).foregroundColor(.textSecondary) }
-                    Text("Removed tags never come back when the sticker is re-tagged. Folder name always counts as a tag.")
+                    Button { model.autoTag(s) } label: {
+                        if model.taggingIds.contains(s.id) { Label("Tagging on your iPhone…", systemImage: "sparkles") }
+                        else { Label(s.offlineTagged ? "Auto-tag again" : "Auto-tag", systemImage: "sparkles") }
+                    }
+                    .font(.callout.weight(.semibold)).foregroundColor(.brandDeep).disabled(model.taggingIds.contains(s.id))
+                    Text("Auto-tag reads the picture, any words on it and faces/animals, fully on this iPhone, and replaces only the “on-device” tags. Your own tags stay. Removed tags never come back when the sticker is re-tagged. Folder name always counts as a tag.")
                         .font(.caption).foregroundColor(.textSecondary)
                 }
                 .padding(16).background(RoundedRectangle(cornerRadius: SVMetrics.cardRadius, style: .continuous).fill(Color.surface)).padding(.horizontal, 20)

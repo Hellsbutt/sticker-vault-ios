@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published var index = VaultIndex()
     @Published var toast: Toast?
     @Published var busy: String?
+    @Published var tab = 0                       // lives here so rebuilding the UI (theme change) keeps the selected tab
     @Published var onWiFi = false
     private var bag = Set<AnyCancellable>()
     private let monitor = NWPathMonitor()
@@ -81,18 +82,30 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: tagging
-    private var tagging = false
+    @Published var taggingIds = Set<String>()
+
+    /// After imports / when the app opens: tag new stickers. Big backlogs (e.g. right after a 9,000-sticker restore) wait for
+    /// Settings › Auto-tag all untagged, so the app never starts a long run by itself.
     func runOfflineTags() {
-        guard !tagging else { return }
-        let todo = index.items.filter { !$0.offlineTagged }
-        guard !todo.isEmpty else { return }
-        tagging = true
-        Task.detached(priority: .utility) {
-            for s in todo {
-                let tags = OfflineTagger.tags(for: VaultStore.shared.fileURL(s))
-                VaultStore.shared.update(s.id) { x in x.offlineTags = tags; x.offlineTagged = true }
-            }
-            await MainActor.run { self.tagging = false; self.runOnlineTags() }
+        guard SVSettings.autoTagNew, !BackupCenter.shared.isTagging else { return }
+        let n = index.items.filter { !$0.offlineTagged }.count
+        guard n > 0, n <= 200 else { return }
+        BackupCenter.shared.autoTag(quiet: n <= 12)
+    }
+
+    var untaggedCount: Int { index.items.filter { !$0.offlineTagged }.count }
+
+    /// One sticker, right now (detail sheet / long-press menu).
+    func autoTag(_ s: Sticker) {
+        guard !taggingIds.contains(s.id) else { return }
+        taggingIds.insert(s.id)
+        let refine = SVSettings.emotionTags
+        Task {
+            let r = await AutoTagEngine.tagOne(s, refine: refine)
+            taggingIds.remove(s.id)
+            haptic()
+            let shown = (r.emotion + r.tags).prefix(4).joined(separator: ", ")
+            show(shown.isEmpty ? "Nothing recognised in this sticker" : "Tagged: " + shown, symbol: "sparkles")
         }
     }
 

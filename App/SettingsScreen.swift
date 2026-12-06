@@ -19,6 +19,9 @@ struct SettingsScreen: View {
     @State private var learn = SVSettings.learnWords
     @State private var animGIF = SVSettings.animatedAsGIF
     @State private var animPrev = SVSettings.animatePreviews
+    @State private var autoTagNew = SVSettings.autoTagNew
+    @State private var emotion = SVSettings.emotionTags
+    @ObservedObject private var center = BackupCenter.shared
     @State private var online = SVSettings.onlineTags
     @State private var wifiOnly = SVSettings.wifiOnly
     @State private var apiKey = ""
@@ -41,6 +44,17 @@ struct SettingsScreen: View {
                     Toggle("Animated stickers paste as GIF", isOn: $animGIF).onChange(of: animGIF) { SVSettings.animatedAsGIF = $0 }
                     Toggle("Haptics", isOn: $haptics).onChange(of: haptics) { SVSettings.haptics = $0 }
                 } header: { Text("Sending") } footer: { Text("Hold: burgundy ring and a tap at 1 s, copied at 1.5 s. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
+                Section {
+                    Button { BackupCenter.shared.autoTag(all: true) } label: {
+                        row("sparkles", "Auto-tag all untagged", model.untaggedCount > 0 ? "\(model.untaggedCount) waiting" : "All done")
+                    }.disabled(center.isTagging || center.running != nil)
+                    Button { BackupCenter.shared.autoTag(retag: true, all: true) } label: { row("arrow.triangle.2.circlepath", "Re-tag everything", nil) }
+                        .disabled(center.isTagging || center.running != nil)
+                    Toggle("Auto-tag new imports", isOn: $autoTagNew).onChange(of: autoTagNew) { SVSettings.autoTagNew = $0 }
+                    Toggle("Emotion tags (Apple Intelligence)", isOn: $emotion).onChange(of: emotion) { SVSettings.emotionTags = $0 }
+                } header: { Text("Offline tags") } footer: {
+                    Text("Tags come from the picture, words on it, faces and animals, using the iPhone's own Vision engine. Nothing leaves the phone. It runs several stickers at a time, backs off when the phone gets warm, and keeps what's finished if you cancel. Your own tags and removed tags are never changed. " + (EmotionLM.unavailableReason.map { "Emotion tags are off here: \($0)" } ?? "Apple Intelligence adds up to 6 emotion/meme tags like laughing or sarcastic (up to 8 minutes per run; run again to continue)."))
+                }
                 Section {
                     Toggle("Autocorrect", isOn: $autocorrect).onChange(of: autocorrect) { SVSettings.autocorrect = $0 }
                     Toggle("Auto-capitalise", isOn: $autoCap).onChange(of: autoCap) { SVSettings.autoCapitalize = $0 }
@@ -74,12 +88,10 @@ struct SettingsScreen: View {
                 } header: { Text("Backup & export") } footer: {
                     Text("Export asks what to back up (Favourites, any folder, or Everything), as one file or one file per folder. It keeps going in the background with progress and Cancel. Backups open on Android 3.2.1 too. Choose Google Drive in Files to keep them in Drive. Restoring merges: newest change wins; only an Everything backup carries deletions. Restores of any size run in the background with progress and Cancel. Zips put in Files › On My iPhone › Sticker Vault show up here for one-tap restore.")
                 }
-                Section("About") {
-                    LabeledContent("Version", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") + " (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                    LabeledContent("Stickers", value: "\(model.index.items.count) in \(model.index.folders.count + 1) folders")
-                    LabeledContent("Keyboard sharing", value: AppGroup.isShared ? "On" : "Off — reinstall with SideStore/iloader")
-                    LabeledContent("Made for", value: "Bright · Designer")
-                }
+                Section {
+                    Button { ThemeModel.shared.showAppearance = true } label: { row("paintpalette", "Appearance", "Theme · Halo · Glass") }
+                    NavigationLink { AboutScreen() } label: { row("info.circle", "About", (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") + " (" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") + ")") }
+                } footer: { Text(Credits.madeBy) }
             }
             .scrollContentBackground(.hidden).background(Color.bg.ignoresSafeArea())
             .navigationTitle("Settings")

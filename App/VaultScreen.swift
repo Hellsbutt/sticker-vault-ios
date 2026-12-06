@@ -189,6 +189,7 @@ struct VaultScreen: View {
         Button { model.copy(s) } label: { Label("Copy", systemImage: "doc.on.doc") }
         Button { shareItems = [model.store.shareURL(s)]; model.store.markUsed(s.id) } label: { Label("Share…", systemImage: "square.and.arrow.up") }
         Button { model.store.toggleFavourite(s.id); model.haptic() } label: { Label(s.favourite ? "Remove from Favourites" : "Add to Favourites", systemImage: s.favourite ? "star.slash" : "star") }
+        Button { model.autoTag(s) } label: { Label("Auto-tag", systemImage: "sparkles") }
         Button { selection = [s.id]; moveSheet = true } label: { Label("Move to…", systemImage: "folder") }
         Button(role: .destructive) { model.store.delete([s.id]) } label: { Label("Delete", systemImage: "trash") }
     }

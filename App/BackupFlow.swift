@@ -15,6 +15,7 @@ final class BackupCenter: ObservableObject {
         var job = "", jobIndex = 1, jobCount = 1
         var cancelling = false
         var restoring = false                       // restore: done/total are MB
+        var tagging = false                         // auto-tag: done/total are stickers
         var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
     }
     struct Finished: Identifiable {
@@ -53,6 +54,52 @@ final class BackupCenter: ObservableObject {
     }
 
     func cancel() { cancelFlag.set(); running?.cancelling = true }
+
+    // MARK: auto-tag (v3.1.3: on-device Vision + optional Apple Intelligence, batch in the background)
+    @Published private(set) var tagWorking = false
+    var isTagging: Bool { tagWorking }
+
+    /// Tags stickers that have no on-device tags yet (or everything when `retag`). `quiet`: small runs after an import show no card.
+    /// `all`: also run the Apple Intelligence phase over the whole vault (Settings button); otherwise only on the stickers just tagged.
+    func autoTag(retag: Bool = false, quiet: Bool = false, all: Bool = false) {
+        guard !tagWorking else { if !quiet { AppModel.shared.show("Tagging is already running", symbol: "sparkles") }; return }
+        if !quiet && running != nil { finished = Finished(title: "Something is already running", message: "Wait for it to finish or cancel it.", failed: true); return }
+        let todo = TagBatch.todo(VaultStore.shared.index().items, retagAll: retag).map(\.id)
+        let refine = SVSettings.emotionTags
+        guard !todo.isEmpty || (all && refine) else { if !quiet { AppModel.shared.show("Every sticker is already tagged", symbol: "sparkles") }; return }
+        if retag { RefinedSet.clear() }
+        tagWorking = true
+        cancelFlag = CancelFlag()
+        let flag = cancelFlag
+        if !quiet {
+            running = Running(done: 0, total: max(todo.count, 1), job: "Starting…", tagging: true)
+            beginBackground(total: todo.count, title: "Tagging stickers")
+        }
+        Task.detached(priority: .utility) {
+            let sum = await AutoTagEngine.run(ids: todo, refine: refine, refineAll: all, flag: flag) { d, t, phase in
+                DispatchQueue.main.async { if BackupCenter.shared.running != nil { BackupCenter.shared.update(done: d, total: max(t, 1), job: phase) } }
+            }
+            await MainActor.run { self.finishTagging(sum, quiet: quiet) }
+        }
+    }
+
+    private func finishTagging(_ s: AutoTagEngine.Summary, quiet: Bool) {
+        let wasRunning = running != nil
+        running = nil; tagWorking = false
+        if wasRunning { endBackground(success: !s.cancelled) }
+        AppModel.shared.reload()
+        AppModel.shared.runOnlineTags()
+        let mins = s.elapsed >= 90 ? "\(Int((s.elapsed / 60).rounded())) min" : "\(Int(s.elapsed.rounded())) s"
+        var msg = "\(s.tagged) sticker\(s.tagged == 1 ? "" : "s") tagged on this iPhone in \(mins)."
+        if SVSettings.emotionTags {
+            if s.lm { msg += " Apple Intelligence added emotion tags to \(s.refined). It works for up to 8 minutes per run — run Auto-tag again to continue." }
+            else if let r = s.lmReason { msg += " Emotion tags skipped: " + r }
+        }
+        if s.cancelled { finished = Finished(title: "Tagging stopped", message: "Everything finished so far was kept. " + msg); return }
+        if quiet { return }
+        AppModel.shared.show("Tagged \(s.tagged) sticker\(s.tagged == 1 ? "" : "s")", symbol: "sparkles")
+        finished = Finished(title: "Auto-tag finished", message: msg)
+    }
 
     // MARK: restore (v3.1 build 3: streams any size / ZIP64 straight into the vault)
     /// Restores a backup zip in the background with progress + Cancel. `url` may be security-scoped (Files picker)
@@ -253,7 +300,9 @@ final class BackupCenter: ObservableObject {
             t.progress.totalUnitCount = Int64(total)
             t.progress.completedUnitCount = Int64(done)
             let r = running
-            if r?.restoring == true {
+            if r?.tagging == true {
+                t.updateTitle("Tagging stickers", subtitle: "\(done) of \(total) · \(job)")
+            } else if r?.restoring == true {
                 t.updateTitle("Restoring stickers", subtitle: "\(done) of \(total) MB · \(job)")
             } else {
                 t.updateTitle("Backing up stickers", subtitle: "\(done) of \(total) · \(job)")
@@ -425,13 +474,13 @@ struct BackupProgressCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "externaldrive.fill.badge.timemachine").foregroundColor(.brand)
-                Text(r.restoring ? (r.total == 0 ? "Restoring: reading backup…" : "Restoring: \(r.done) of \(r.total) MB") : "Backing up stickers: \(r.done) of \(r.total)").font(.callout.weight(.semibold)).foregroundColor(.textPrimary)
+                Text(r.tagging ? "Tagging: \(r.done) of \(r.total)" : r.restoring ? (r.total == 0 ? "Restoring: reading backup…" : "Restoring: \(r.done) of \(r.total) MB") : "Backing up stickers: \(r.done) of \(r.total)").font(.callout.weight(.semibold)).foregroundColor(.textPrimary)
                 Spacer()
                 Button(r.cancelling ? "Stopping…" : "Cancel") { BackupCenter.shared.cancel() }
                     .svGlassButton().disabled(r.cancelling)
             }
             ProgressView(value: r.fraction).tint(.brand)
-            Text(!r.restoring && r.jobCount > 1 ? "\(r.job) · file \(r.jobIndex) of \(r.jobCount)" : r.job).font(.footnote).foregroundColor(.textSecondary)
+            Text(!r.restoring && !r.tagging && r.jobCount > 1 ? "\(r.job) · file \(r.jobIndex) of \(r.jobCount)" : r.job).font(.footnote).foregroundColor(.textSecondary)
         }
         .padding(16)
         .svGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))

@@ -1,27 +1,40 @@
 import UIKit
 import Vision
 import Security
+import ImageIO
 
-/// Offline auto-tagging with Apple's on-device Vision (labels ≥ 0.6 + OCR words), first and middle frame.
+/// On-device Vision analysis of one sticker: classification, accurate OCR, faces and animals, on 1–3 representative frames
+/// (first / middle / last for animations). Pure mapping to tags lives in TagMap.
 enum OfflineTagger {
-    static func tags(for url: URL) -> [String] {
-        guard let src = ImageKit.source(url) else { return [] }
-        let n = CGImageSourceGetCount(src)
-        var out: [String] = [], seen = Set<String>()
-        for idx in Set([0, n / 2]) {
-            guard let cg = ImageKit.frameImage(url, index: idx, maxPixel: 768) else { continue }
-            let classify = VNClassifyImageRequest()
-            let text = VNRecognizeTextRequest()
-            text.recognitionLevel = .accurate
-            text.usesLanguageCorrection = true
-            try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([classify, text])
-            let labels = (classify.results ?? []).filter { $0.confidence >= 0.6 }.prefix(6)
-                .map { TagText.normalize($0.identifier.replacingOccurrences(of: "_", with: " ")) }
-            let words = TagText.ocrWords((text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
-            for t in labels + words where !t.isEmpty && seen.insert(t).inserted { out.append(t) }
-        }
-        return out
+    static func frameIndexes(_ n: Int) -> [Int] {
+        if n <= 1 { return [0] }
+        if n < 4 { return [0, n - 1] }
+        return [0, n / 2, n - 1]
     }
+
+    static func evidence(for url: URL) -> TagMap.Evidence {
+        var ev = TagMap.Evidence()
+        guard let src = ImageKit.source(url) else { return ev }
+        let n = CGImageSourceGetCount(src)
+        for idx in frameIndexes(n) {
+            autoreleasepool {
+                guard let cg = ImageKit.downsampled(src, idx, maxPixel: 768) else { return }
+                let classify = VNClassifyImageRequest()
+                let text = VNRecognizeTextRequest(); text.recognitionLevel = .accurate; text.usesLanguageCorrection = true
+                let faces = VNDetectFaceRectanglesRequest()
+                let animals = VNRecognizeAnimalsRequest()
+                try? VNImageRequestHandler(cgImage: cg, options: [:]).perform([classify, text, faces, animals])
+                for o in classify.results ?? [] where o.confidence >= TagMap.relaxedConfidence { ev.addLabel(o.identifier, o.confidence) }
+                for o in animals.results ?? [] { if let l = o.labels.first { ev.addAnimal(l.identifier, l.confidence) } }
+                ev.faces = max(ev.faces, faces.results?.count ?? 0)
+                let words = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if !words.isEmpty { ev.text += (ev.text.isEmpty ? "" : " ") + words }
+            }
+        }
+        return ev
+    }
+
+    static func tags(for url: URL) -> [String] { TagMap.tags(evidence(for: url)) }
 }
 
 enum Keychain {

@@ -5,13 +5,15 @@ public enum SVColor {
     static func dyn(_ light: UInt32, _ dark: UInt32, _ la: CGFloat = 1, _ da: CGFloat = 1) -> UIColor {
         UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark, alpha: da) : UIColor(hex: light, alpha: la) }
     }
-    public static let brand = dyn(0x6B7A3E, 0xA9B97A)
-    public static let brandDeep = dyn(0x4E5A2E, 0xC9D59E)
-    public static let brandSoft = dyn(0xE4E9D3, 0x2A3120)
-    /// v3.1: the hold-to-copy halo / Favourite star accent is burgundy (iPhone 18 Pro Max Burgundy), replacing gold.
-    /// Light: #6D1A2C ring, #8E2A3F highlight. Dark: lifted to #B5475F / #D46A80 so it reads on the near-black background.
-    public static let accent = dyn(0x6D1A2C, 0xB5475F)
-    public static let accentHighlight = dyn(0x8E2A3F, 0xD46A80)
+    // Theme colours follow Settings › Appearance (cached in SVTheme; call SVTheme.reload() after a change). With no custom colour
+    // these are exactly the original olive / burgundy values.
+    public static let brand = UIColor { t in let b = SVTheme.brand; return UIColor(hex: t.userInterfaceStyle == .dark ? b.dark : b.light) }
+    public static let brandDeep = UIColor { t in let b = SVTheme.brand; return UIColor(hex: t.userInterfaceStyle == .dark ? b.deepDark : b.deepLight) }
+    public static let brandSoft = UIColor { t in let b = SVTheme.brand; return UIColor(hex: t.userInterfaceStyle == .dark ? b.softDark : b.softLight) }
+    /// The hold-to-copy halo / Favourite star accent is burgundy (iPhone 18 Pro Max Burgundy) unless "Halo uses theme colour" is on.
+    /// Burgundy: light #6D1A2C ring, #8E2A3F highlight; dark #B5475F / #D46A80.
+    public static let accent = UIColor { t in let h = SVTheme.halo; return UIColor(hex: t.userInterfaceStyle == .dark ? h.ring.dark : h.ring.light) }
+    public static let accentHighlight = UIColor { t in let h = SVTheme.halo; return UIColor(hex: t.userInterfaceStyle == .dark ? h.highlight.dark : h.highlight.light) }
     public static let bg = dyn(0xF4F5EE, 0x0E100B)
     public static let surface = dyn(0xFFFFFF, 0x181B14)
     public static let surface2 = dyn(0xECEEE4, 0x22261C)
@@ -21,7 +23,19 @@ public enum SVColor {
     public static let danger = dyn(0xC0392B, 0xFF6B5B)
     public static let success = dyn(0x2E8B57, 0x5BD38E)
     /// Text on brand fill.
-    public static let onBrand = dyn(0xFFFFFF, 0x0E100B)
+    public static let onBrand = UIColor { t in let b = SVTheme.brand; return UIColor(hex: t.userInterfaceStyle == .dark ? b.onBrandDark : b.onBrandLight) }
+}
+
+/// Cached theme derived from the app-group settings (re-read with reload()).
+public enum SVTheme {
+    nonisolated(unsafe) private static var cachedBrand = ThemeMath.brand(custom: SVSettings.themeHex)
+    nonisolated(unsafe) private static var cachedHalo = ThemeMath.halo(custom: SVSettings.themeHex, follow: SVSettings.haloTheme)
+    public static var brand: ThemeMath.Brand { cachedBrand }
+    public static var halo: ThemeMath.Halo { cachedHalo }
+    public static func reload() {
+        cachedBrand = ThemeMath.brand(custom: SVSettings.themeHex)
+        cachedHalo = ThemeMath.halo(custom: SVSettings.themeHex, follow: SVSettings.haloTheme)
+    }
 }
 
 public enum SVMetrics {

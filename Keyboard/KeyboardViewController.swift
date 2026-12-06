@@ -85,12 +85,37 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        refreshAppearance()
         AppGroup.defaults.set(hasFullAccess, forKey: "kbFullAccess")
         keys.showGlobe = needsInputModeSwitchKey
         updateReturnKey(); autoShift(); refreshSuggestions()
     }
 
     override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); suggester.save(); KeyAnimator.shared.suspend() }
+
+    private var themeStampSeen: Double = -1
+    /// Settings › Appearance (theme colour, halo colour, glass level) is read from the app group each time the keyboard appears.
+    private func refreshAppearance() {
+        let stamp = SVSettings.themeStamp
+        guard stamp != themeStampSeen else { return }
+        themeStampSeen = stamp
+        SVTheme.reload()
+        // Dynamic colours re-resolve when the trait collection changes: flip the style override for one pass.
+        view.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle == .dark ? .light : .dark
+        view.overrideUserInterfaceStyle = .unspecified
+        applyGlassLevel()
+        stickerCV.visibleCells.forEach { ($0 as? StickerKeyCell)?.refreshColors() }
+        stickerCV.reloadData(); chipsCV.reloadData()
+    }
+
+    private func applyGlassLevel() {
+        guard #available(iOS 26.0, *), let ev = toolbarGlass as? UIVisualEffectView else { return }
+        let v = SVSettings.glass
+        let g = UIGlassEffect(style: GlassLevel.style(v) == .clear ? .clear : .regular)
+        g.isInteractive = true
+        ev.effect = g
+        ev.backgroundColor = GlassLevel.frost(v) > 0 ? SVColor.surface.withAlphaComponent(CGFloat(GlassLevel.frost(v)) * 0.85) : nil
+    }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -141,6 +166,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
             NSLayoutConstraint.activate([ev.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: -2), ev.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: 2),
                                          ev.topAnchor.constraint(equalTo: toolbar.topAnchor, constant: -2), ev.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 2)])
             toolbarGlass = ev
+            applyGlassLevel()
         }
         let items: [(Mode, String, String)] = [(.stickers, "square.grid.2x2.fill", "Stickers"), (.recent, "clock.fill", "Recent"), (.favourites, "star.fill", "Favourites"),
                                                (.search, "magnifyingglass", "Search stickers"), (.clipboard, "doc.on.clipboard.fill", "Clipboard"), (.emoji, "face.smiling.fill", "Emoji")]

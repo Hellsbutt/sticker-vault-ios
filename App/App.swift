@@ -3,14 +3,19 @@ import SwiftUI
 @main
 struct StickerVaultApp: App {
     @StateObject private var model = AppModel.shared
+    @StateObject private var theme = ThemeModel.shared
     @Environment(\.scenePhase) private var phase
     @AppStorage("onboarded") private var onboarded = false
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(model)
-                .tint(.brand)
+            ZStack {
+                RootView()
+                    .environmentObject(model)
+                    .tint(Color(SVColor.brand))
+                    .id(theme.version)          // rebuilt with the new colours when Appearance closes
+            }
+                .sheet(isPresented: $theme.showAppearance, onDismiss: { theme.commit() }) { AppearanceScreen().presentationDetents([.large]) }
                 .fullScreenCover(isPresented: Binding(get: { !onboarded }, set: { onboarded = !$0 })) { Onboarding { onboarded = true } }
                 .onOpenURL { _ in }
         }
@@ -20,9 +25,8 @@ struct StickerVaultApp: App {
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
-    @State private var tab = 0
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $model.tab) {
             VaultScreen(kind: .vault).tabItem { Label("Vault", systemImage: "square.grid.2x2") }.tag(0)
             VaultScreen(kind: .favourites).tabItem { Label("Favourites", systemImage: "star") }.tag(1)
             VaultScreen(kind: .recent).tabItem { Label("Recent", systemImage: "clock") }.tag(2)

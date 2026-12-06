@@ -45,6 +45,7 @@ final class StickerKeyCell: UICollectionViewCell {
     }
 
     /// CGColors don't follow dark mode on their own: resolve the burgundy tokens for the current appearance.
+    func refreshColors() { applyColors() }
     private func applyColors() {
         halo.strokeColor = SVColor.accent.resolvedColor(with: traitCollection).cgColor
         haloHi.strokeColor = SVColor.accentHighlight.resolvedColor(with: traitCollection).cgColor
