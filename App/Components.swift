@@ -3,33 +3,91 @@ import UIKit
 
 extension Color {
     static let brand = Color(SVColor.brand), brandDeep = Color(SVColor.brandDeep), brandSoft = Color(SVColor.brandSoft)
-    static let accentHalo = Color(SVColor.accent), bg = Color(SVColor.bg), surface = Color(SVColor.surface), surface2 = Color(SVColor.surface2)
+    static let accentHalo = Color(SVColor.accent), accentHighlight = Color(SVColor.accentHighlight), bg = Color(SVColor.bg), surface = Color(SVColor.surface), surface2 = Color(SVColor.surface2)
     static let textPrimary = Color(SVColor.textPrimary), textSecondary = Color(SVColor.textSecondary), danger = Color(SVColor.danger)
     static let onBrand = Color(SVColor.onBrand)
 }
 
 extension Animation { static let sv = Animation.spring(response: 0.35, dampingFraction: 0.82) }
 
-/// Decoded thumbnails / animations, downsampled to cell size × screen scale (3× on Pro Max), kept in memory.
-final class ImageCache {
+/// v3.1 image pipeline for A-series Pro chips: decoding is ImageIO-downsampled (cell size × screen scale), runs off the
+/// main thread in Swift-concurrency tasks, dedupes in-flight requests, pre-decodes (byPreparingForDisplay) so the
+/// 120 Hz scroll never pays for decompression, and prefetches upcoming cells with a bounded task group.
+final class ImageCache: @unchecked Sendable {
     static let shared = ImageCache()
     private let cache = NSCache<NSString, UIImage>()
-    private let q = DispatchQueue(label: "img", qos: .userInitiated, attributes: .concurrent)
-    init() { cache.totalCostLimit = 160 * 1024 * 1024 }
+    private let inflight = InflightImages()
+    private let scale: CGFloat
+    init() {
+        cache.totalCostLimit = 192 * 1024 * 1024
+        scale = UITraitCollection.current.displayScale > 0 ? UITraitCollection.current.displayScale : 3
+    }
 
-    func load(_ s: Sticker, points: CGFloat, animate: Bool, done: @escaping (UIImage?) -> Void) {
-        let px = Int(points * UIScreen.main.scale)
-        let key = "\(s.id)-\(px)-\(animate)" as NSString
-        if let img = cache.object(forKey: key) { done(img); return }
-        q.async {
-            let store = VaultStore.shared
-            let img = animate && s.animated ? ImageKit.animatedImage(store.fileURL(s), maxPixel: px) : ImageKit.thumbnail(store.fileURL(s), maxPixel: px)
+    private func key(_ s: Sticker, _ px: Int, _ animate: Bool) -> NSString { "\(s.id)-\(px)-\(animate && s.animated)" as NSString }
+    func pixels(_ points: CGFloat) -> Int { Int(points * scale) }
+
+    /// Synchronous memory hit (used on the main thread so cached cells appear in the same frame).
+    func cached(_ s: Sticker, points: CGFloat, animate: Bool) -> UIImage? { cache.object(forKey: key(s, pixels(points), animate)) }
+
+    func load(_ s: Sticker, points: CGFloat, animate: Bool, done: @escaping @MainActor (UIImage?) -> Void) {
+        if let img = cached(s, points: points, animate: animate) { MainActor.assumeIsolated { done(img) }; return }
+        let px = pixels(points)
+        Task.detached(priority: .userInitiated) {
+            let img = await self.image(s, px: px, animate: animate)
+            await MainActor.run { done(img) }
+        }
+    }
+
+    func image(_ s: Sticker, px: Int, animate: Bool) async -> UIImage? {
+        let k = key(s, px, animate)
+        if let img = cache.object(forKey: k) { return img }
+        let url = VaultStore.shared.fileURL(s)
+        let anim = animate && s.animated
+        let ks = k as String
+        return await inflight.run(ks) {
+            let img: UIImage?
+            if anim { img = ImageKit.animatedImage(url, maxPixel: px) }
+            else { img = ImageKit.thumbnail(url, maxPixel: px).map { $0.preparingForDisplay() ?? $0 } }
             if let img = img {
                 let frames = max(1, img.images?.count ?? 1)
-                self.cache.setObject(img, forKey: key, cost: frames * px * px * 4)
+                self.cache.setObject(img, forKey: ks as NSString, cost: frames * px * px * 4)
             }
-            DispatchQueue.main.async { done(img) }
+            return img
         }
+    }
+
+    private var lastPrefetch = ""
+    /// Decode the next screenfuls in parallel across the performance + efficiency cores.
+    @MainActor func prefetch(_ list: [Sticker], from index: Int, points: CGFloat, ahead: Int = 30) {
+        let lo = min(list.count, index + 1), hi = min(list.count, index + ahead)
+        guard lo < hi else { return }
+        let tag = "\(list[lo].id)-\(hi)"
+        if tag == lastPrefetch { return }
+        lastPrefetch = tag
+        let todo = list[lo..<hi].filter { cached($0, points: points, animate: true) == nil }
+        guard !todo.isEmpty else { return }
+        let px = pixels(points)
+        Task.detached(priority: .utility) {
+            let limit = max(2, ProcessInfo.processInfo.activeProcessorCount)
+            await withTaskGroup(of: Void.self) { g in
+                var it = todo.makeIterator(), running = 0
+                while running < limit, let s = it.next() { g.addTask { _ = await self.image(s, px: px, animate: true) }; running += 1 }
+                while await g.next() != nil { if let s = it.next() { g.addTask { _ = await self.image(s, px: px, animate: true) } } }
+            }
+        }
+    }
+}
+
+/// One decode per key even when the grid and the prefetcher ask at the same time.
+actor InflightImages {
+    private var tasks: [String: Task<UIImage?, Never>] = [:]
+    func run(_ key: String, _ work: @escaping @Sendable () -> UIImage?) async -> UIImage? {
+        if let t = tasks[key] { return await t.value }
+        let t = Task.detached(priority: .userInitiated) { work() }
+        tasks[key] = t
+        let v = await t.value
+        tasks[key] = nil
+        return v
     }
 }
 
@@ -52,6 +110,9 @@ struct StickerImage: UIViewRepresentable {
         let tag = "\(sticker.id)-\(Int(points))"
         if v.accessibilityIdentifier == tag { return }
         v.accessibilityIdentifier = tag
+        if let hit = ImageCache.shared.cached(sticker, points: points, animate: animate) {
+            v.image = hit; if hit.images != nil { v.startAnimating() }; return
+        }
         v.image = nil
         ImageCache.shared.load(sticker, points: points, animate: animate) { img in
             guard v.accessibilityIdentifier == tag else { return }
@@ -91,8 +152,9 @@ struct StickerCell: View {
         .frame(width: size, height: size)
         .overlay(alignment: .topTrailing) {
             if sticker.favourite {
-                Image(systemName: "star.fill").font(.system(size: 12, weight: .semibold)).foregroundColor(.accentHalo)
-                    .padding(5).background(Circle().fill(Color.surface.opacity(0.9))).padding(5).transition(.scale)
+                Image(systemName: "star.fill").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(LinearGradient(colors: [.accentHighlight, .accentHalo], startPoint: .top, endPoint: .bottom))
+                    .padding(5).svGlass(Circle()).padding(5).transition(.scale)
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -130,7 +192,7 @@ struct Chip: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .foregroundColor(selected ? .onBrand : .textPrimary)
-        .background(Capsule().fill(selected ? Color.brand : Color.surface2))
+        .svGlass(Capsule(), tint: selected ? .brand : nil, interactive: true)
         .animation(.sv, value: selected)
     }
 }
@@ -160,7 +222,7 @@ struct EmptyState: View {
                 .frame(width: 96, height: 96).background(Circle().fill(Color.brandSoft))
             Text(text).font(.body).foregroundColor(.textSecondary).multilineTextAlignment(.center).frame(maxWidth: 280)
             if let b = button, let a = action {
-                Button(b, action: a).buttonStyle(PrimaryButton())
+                Button(b, action: a).svProminentButton()
             }
         }
         .padding(32).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -184,8 +246,8 @@ struct ToastView: View {
             Text(toast.text).font(.callout.weight(.medium)).foregroundColor(.textPrimary)
         }
         .padding(.horizontal, 18).padding(.vertical, 12)
-        .background(Capsule().fill(Color.surface).shadow(color: .black.opacity(0.12), radius: 24, y: 8))
-        .overlay(Capsule().strokeBorder(Color.textPrimary.opacity(0.06)))
+        .svGlass(Capsule())
+        .shadow(color: .black.opacity(0.10), radius: 20, y: 8)
     }
 }
 

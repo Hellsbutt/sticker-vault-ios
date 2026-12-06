@@ -8,7 +8,30 @@ public enum VaultMerge {
     public static let tombstoneDays = 180.0
     public static let recentMax = 40
 
-    public static func merge(local: VaultIndex, remote: VaultIndex, now: Date = Date()) -> (index: VaultIndex, newIds: [String]) {
+    /// v3.1: a backup folder whose id is unknown here but whose name matches a local folder (case-insensitive)
+    /// lands in that local folder instead of creating a duplicate. Android per-folder zips use the folder name as
+    /// its id, so this keeps restores across platforms tidy.
+    public static func mapFoldersByName(local: VaultIndex, remote: VaultIndex) -> VaultIndex {
+        let localIds = Set(local.folders.map(\.id))
+        var byName: [String: String] = [:]
+        for f in local.folders { byName[f.name.lowercased()] = byName[f.name.lowercased()] ?? f.id }
+        var map: [String: String] = [:]
+        for f in remote.folders where !localIds.contains(f.id) {
+            if let lid = byName[f.name.lowercased()] { map[f.id] = lid }
+        }
+        if map.isEmpty { return remote }
+        var r = remote
+        r.folders = remote.folders.filter { map[$0.id] == nil }
+        r.items = remote.items.map { s in
+            var s = s
+            if let fid = s.folderId, let lid = map[fid] { s.folderId = lid }
+            return s
+        }
+        return r
+    }
+
+    public static func merge(local: VaultIndex, remote incoming: VaultIndex, now: Date = Date()) -> (index: VaultIndex, newIds: [String]) {
+        let remote = mapFoldersByName(local: local, remote: incoming)
         var out = local
         var tombs = local.tombstones
         for (k, v) in remote.tombstones { if let l = tombs[k] { tombs[k] = max(l, v) } else { tombs[k] = v } }

@@ -29,6 +29,8 @@ struct RootView: View {
             SettingsScreen().tabItem { Label("Settings", systemImage: "gearshape") }.tag(3)
                 .badge(model.index.pendingReview.isEmpty ? 0 : model.index.pendingReview.count)
         }
+        .svTabBarMinimize()
+        .modifier(BackupHost())
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 if let b = model.busy { ToastView(toast: .init(text: b, symbol: "arrow.down.circle.fill")).transition(.move(edge: .bottom).combined(with: .opacity)) }
@@ -50,14 +52,14 @@ struct Onboarding: View {
                 OnboardPage(symbol: "keyboard.fill", title: "Turn on the keyboard",
                             text: "Settings › General › Keyboard › Keyboards › Add New Keyboard › Sticker Vault. Then tap Sticker Vault and switch on Allow Full Access — iOS needs it so the keyboard can copy stickers.").tag(1)
                 OnboardPage(symbol: "paperplane.fill", title: "Send in Snapchat",
-                            text: "In a chat, hold 🌐 and pick Sticker Vault. Hold a sticker until the gold ring fills — it's copied. Tap the message box › Paste › Send.").tag(2)
+                            text: "In a chat, hold 🌐 and pick Sticker Vault. Hold a sticker until the burgundy ring fills — it's copied. Tap the message box › Paste › Send.").tag(2)
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
             .indexViewStyle(.page(backgroundDisplayMode: .always))
             Button(page < 2 ? "Next" : "Start") {
                 if page < 2 { withAnimation(.sv) { page += 1 } } else { done() }
             }
-            .buttonStyle(PrimaryButton()).padding(.bottom, 40)
+            .svProminentButton().padding(.bottom, 40)
         }
         .background(Color.bg.ignoresSafeArea())
     }

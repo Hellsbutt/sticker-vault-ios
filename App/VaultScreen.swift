@@ -21,6 +21,7 @@ struct VaultScreen: View {
     @State private var renaming: Folder?
     @State private var moveSheet = false
     @State private var shareItems: [Any]?
+    @Namespace private var glassNS
 
     var title: String { kind == .vault ? "Sticker Vault" : kind == .favourites ? "Favourites" : "Recent" }
 
@@ -61,7 +62,9 @@ struct VaultScreen: View {
                 emptyState.frame(height: geo.size.height * 0.7)
             } else {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell), spacing: SVMetrics.gap), count: cols), spacing: SVMetrics.gap) {
-                    ForEach(list) { s in gridCell(s, cell) }
+                    ForEach(Array(list.enumerated()), id: \.element.id) { i, s in
+                        gridCell(s, cell).onAppear { ImageCache.shared.prefetch(list, from: i, points: cell) }
+                    }
                 }
                 .padding(.horizontal, margin).padding(.bottom, 96)
                 .animation(.sv, value: list.map(\.id))
@@ -107,19 +110,30 @@ struct VaultScreen: View {
     // MARK: pieces
     var folderChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Button { withAnimation(.sv) { folder = .none } } label: { Chip(title: "All", symbol: "square.grid.2x2", selected: folder == .none) }
-                Button { withAnimation(.sv) { folder = .some(nil) } } label: { Chip(title: "Default", selected: folder == .some(nil)) }
-                ForEach(model.index.folders) { f in
-                    Button { withAnimation(.sv) { folder = .some(f.id) } } label: { Chip(title: f.name, selected: folder == .some(f.id)) }
-                        .contextMenu {
-                            Button { folderName = f.name; renaming = f } label: { Label("Rename", systemImage: "pencil") }
-                            Button(role: .destructive) { model.store.deleteFolder(f.id); if folder == .some(f.id) { folder = .none } } label: { Label("Delete folder (keeps stickers)", systemImage: "folder.badge.minus") }
-                        }
+            SVGlassContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button { withAnimation(.sv) { folder = .none } } label: { Chip(title: "All", symbol: "square.grid.2x2", selected: folder == .none).svGlassID("all", in: glassNS) }
+                        .contextMenu { backupItem("all") }
+                    Button { withAnimation(.sv) { folder = .some(nil) } } label: { Chip(title: "Default", selected: folder == .some(nil)).svGlassID("default", in: glassNS) }
+                        .contextMenu { backupItem(nil) }
+                    ForEach(model.index.folders) { f in
+                        Button { withAnimation(.sv) { folder = .some(f.id) } } label: { Chip(title: f.name, selected: folder == .some(f.id)).svGlassID(f.id, in: glassNS) }
+                            .contextMenu {
+                                backupItem(f.id)
+                                Button { folderName = f.name; renaming = f } label: { Label("Rename", systemImage: "pencil") }
+                                Button(role: .destructive) { model.store.deleteFolder(f.id); if folder == .some(f.id) { folder = .none } } label: { Label("Delete folder (keeps stickers)", systemImage: "folder.badge.minus") }
+                            }
+                    }
+                    Button { newFolder = true } label: { Chip(title: "New", symbol: "plus", selected: false).svGlassID("new", in: glassNS) }
                 }
-                Button { newFolder = true } label: { Chip(title: "New", symbol: "plus", selected: false) }
+                .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
             }
-            .buttonStyle(.plain).padding(.horizontal, 16).padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder func backupItem(_ id: String?) -> some View {
+        Button { BackupCenter.shared.backUp(folder: id) } label: {
+            Label(id == "all" ? "Back up everything" : "Back up this folder", systemImage: "externaldrive.badge.plus")
         }
     }
 
@@ -166,7 +180,9 @@ struct VaultScreen: View {
         }
         .font(.system(size: 20)).disabled(selection.isEmpty)
         .padding(.horizontal, 20).padding(.vertical, 14)
-        .background(.ultraThinMaterial)
+        .svGlass(Capsule(), interactive: true)
+        .padding(.horizontal, 12).padding(.bottom, 6)
+        .svGlassTransition()
     }
 
     @ViewBuilder func menu(_ s: Sticker) -> some View {

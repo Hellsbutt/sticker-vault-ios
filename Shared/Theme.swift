@@ -8,7 +8,10 @@ public enum SVColor {
     public static let brand = dyn(0x6B7A3E, 0xA9B97A)
     public static let brandDeep = dyn(0x4E5A2E, 0xC9D59E)
     public static let brandSoft = dyn(0xE4E9D3, 0x2A3120)
-    public static let accent = dyn(0xF2B43C, 0xF7C65C)
+    /// v3.1: the hold-to-copy halo / Favourite star accent is burgundy (iPhone 18 Pro Max Burgundy), replacing gold.
+    /// Light: #6D1A2C ring, #8E2A3F highlight. Dark: lifted to #B5475F / #D46A80 so it reads on the near-black background.
+    public static let accent = dyn(0x6D1A2C, 0xB5475F)
+    public static let accentHighlight = dyn(0x8E2A3F, 0xD46A80)
     public static let bg = dyn(0xF4F5EE, 0x0E100B)
     public static let surface = dyn(0xFFFFFF, 0x181B14)
     public static let surface2 = dyn(0xECEEE4, 0x22261C)

@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
-# Builds StickerVault-ios-<version>.ipa on Linux (theos toolchain: Swift 5.8 + ld64, iPhoneOS16.5 SDK).
+# Builds StickerVault-ios-<version>.ipa on Linux.
+# v3.1: Swift 6.3.2 (Swift 5 language mode) against the iPhoneOS 26.5 SDK so the real Liquid Glass APIs compile in;
+# deployment target iOS 17.0 (glass is used behind #available(iOS 26)). ld64 + ldid + compiler-rt come from the theos
+# toolchain. Run ./setup-sdk26.sh once first.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
-VERSION="${VERSION:-3.0}"
-BUILDNUM="${BUILDNUM:-1}"
-L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"; SDK="$TOP/theos/sdks/iPhoneOS16.5.sdk"
+VERSION="${VERSION:-3.1}"
+BUILDNUM="${BUILDNUM:-2}"
+L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
+S="$TOP/theos/swift63/usr"; SDK="$TOP/theos/sdks-new/iPhoneOS26.5.sdk"; R="$TOP/theos/swift63-ios-res"
+[ -x "$S/bin/swiftc" ] && [ -d "$SDK" ] && [ -f "$R/module.modulemap" ] || { echo "Run ./setup-sdk26.sh first"; exit 1; }
 export PATH="$T:$PATH"
+MC="$TOP/work/modcache"; mkdir -p "$MC"
 OUT="$TOP/work/out"; rm -rf "$OUT"; mkdir -p "$OUT"
 APP="$OUT/Payload/StickerVault.app"
 mkdir -p "$APP/PlugIns"
-SWIFT=( "$T/swiftc" -target arm64-apple-ios16.0 -sdk "$SDK" -resource-dir "$L/iphone/lib/swift" -O -whole-module-optimization -parse-as-library )
+SWIFT=( "$S/bin/swiftc" -target arm64-apple-ios17.0 -sdk "$SDK" -resource-dir "$R" -swift-version 5 -Xfrontend -enable-objc-interop
+        -O -whole-module-optimization -parse-as-library -module-cache-path "$MC"
+        -ld-path="$T/ld" -Xlinker "$L/iphone/lib/clang/13.0.0/lib/darwin/libclang_rt.ios.a" )
 
 echo "== App"
 "${SWIFT[@]}" -module-name StickerVault "$HERE"/Shared/*.swift "$HERE"/App/*.swift -o "$APP/StickerVault" \
-  -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network
+  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks
 echo "== Keyboard"
 KB="$APP/PlugIns/StickerVaultKeyboard.appex"; mkdir -p "$KB"
 "${SWIFT[@]}" -application-extension -module-name StickerVaultKeyboard "$HERE"/Shared/*.swift "$HERE"/Keyboard/*.swift -o "$KB/StickerVaultKeyboard" \
-  -Xlinker -e -Xlinker _NSExtensionMain
+  -framework UIKit -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain
 echo "== Share"
 SH="$APP/PlugIns/StickerVaultShare.appex"; mkdir -p "$SH"
 "${SWIFT[@]}" -application-extension -module-name StickerVaultShare "$HERE"/Shared/*.swift "$HERE"/Share/*.swift -o "$SH/StickerVaultShare" \
-  -Xlinker -e -Xlinker _NSExtensionMain
+  -framework UIKit -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain
 
 echo "== Bundles"
 sub() { sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILDNUM/g" "$1" > "$2"; }

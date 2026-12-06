@@ -22,6 +22,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
 
     private let topBar = UIView()
     private let toolbar = UIStackView()
+    private var toolbarGlass: UIView?
     private let suggestBar = UIStackView()
     private let searchBar = UIView()
     private let searchLabel = UILabel()
@@ -109,6 +110,19 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
                                          v.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 4), v.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -4)])
         }
         toolbar.distribution = .fillEqually; toolbar.spacing = 4
+        if #available(iOS 26.0, *) {
+            // Liquid Glass behind the tool strip (one effect view keeps the extension light on memory).
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            let ev = UIVisualEffectView(effect: glass)
+            ev.translatesAutoresizingMaskIntoConstraints = false
+            ev.layer.cornerRadius = 20; ev.layer.cornerCurve = .continuous; ev.clipsToBounds = true
+            ev.isUserInteractionEnabled = false
+            topBar.insertSubview(ev, at: 0)
+            NSLayoutConstraint.activate([ev.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: -2), ev.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: 2),
+                                         ev.topAnchor.constraint(equalTo: toolbar.topAnchor, constant: -2), ev.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 2)])
+            toolbarGlass = ev
+        }
         let items: [(Mode, String, String)] = [(.stickers, "square.grid.2x2.fill", "Stickers"), (.recent, "clock.fill", "Recent"), (.favourites, "star.fill", "Favourites"),
                                                (.search, "magnifyingglass", "Search stickers"), (.clipboard, "doc.on.clipboard.fill", "Clipboard"), (.emoji, "face.smiling.fill", "Emoji")]
         for (m, sym, name) in items {
@@ -145,6 +159,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
     private func updateTopBar() {
         let showSuggest = mode == .keys && !suggestions.isEmpty
         toolbar.isHidden = showSuggest || mode == .search
+        toolbarGlass?.isHidden = toolbar.isHidden
         suggestBar.isHidden = !showSuggest
         searchBar.isHidden = mode != .search
         for (m, b) in toolButtons {

@@ -1,12 +1,15 @@
 import UIKit
 
-/// Sticker cell for the keyboard: static thumbnail (memory-light), gold halo for hold-to-send.
+/// Sticker cell for the keyboard: static thumbnail (memory-light), burgundy halo (with a lighter inner highlight) for hold-to-send.
 final class StickerKeyCell: UICollectionViewCell {
     static let id = "s"
     let imageView = UIImageView()
     let star = UIImageView(image: UIImage(systemName: "star.fill"))
     let gif = UILabel()
     let halo = CAShapeLayer()
+    let haloHi = CAShapeLayer()
+    /// Small decoded-thumbnail cache (keyboard extensions get ~60 MB; keep this to 16 MB).
+    nonisolated(unsafe) static let thumbs: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 16 * 1024 * 1024; return c }()
     var stickerId: String?
 
     override init(frame: CGRect) {
@@ -19,8 +22,11 @@ final class StickerKeyCell: UICollectionViewCell {
         gif.text = "GIF"; gif.font = .systemFont(ofSize: 8, weight: .bold); gif.textColor = SVColor.onBrand; gif.textAlignment = .center
         gif.backgroundColor = SVColor.brand.withAlphaComponent(0.9); gif.layer.cornerRadius = 5; gif.clipsToBounds = true
         contentView.addSubview(gif)
-        halo.fillColor = UIColor.clear.cgColor; halo.strokeColor = SVColor.accent.cgColor; halo.lineWidth = 3; halo.strokeEnd = 0; halo.lineCap = .round
+        halo.fillColor = UIColor.clear.cgColor; halo.lineWidth = 3; halo.strokeEnd = 0; halo.lineCap = .round
+        haloHi.fillColor = UIColor.clear.cgColor; haloHi.lineWidth = 1.2; haloHi.strokeEnd = 0; haloHi.lineCap = .round
+        halo.addSublayer(haloHi)
         layer.addSublayer(halo)
+        applyColors()
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -31,23 +37,42 @@ final class StickerKeyCell: UICollectionViewCell {
         gif.frame = CGRect(x: 4, y: bounds.height - 14, width: 22, height: 10)
         halo.frame = bounds
         halo.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), cornerRadius: 12).cgPath
+        haloHi.frame = halo.bounds
+        haloHi.path = UIBezierPath(roundedRect: bounds.insetBy(dx: 3.4, dy: 3.4), cornerRadius: 10).cgPath
+    }
+
+    /// CGColors don't follow dark mode on their own: resolve the burgundy tokens for the current appearance.
+    private func applyColors() {
+        halo.strokeColor = SVColor.accent.resolvedColor(with: traitCollection).cgColor
+        haloHi.strokeColor = SVColor.accentHighlight.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { applyColors() }
     }
 
     func configure(_ s: Sticker) {
         stickerId = s.id
         star.isHidden = !s.favourite; gif.isHidden = !s.animated
-        halo.strokeEnd = 0; transform = .identity
-        imageView.image = nil
+        setHalo(nil); transform = .identity
         let id = s.id
-        DispatchQueue.global(qos: .userInitiated).async {
-            let img = VaultStore.shared.thumbnail(s)
-            DispatchQueue.main.async { if self.stickerId == id { self.imageView.image = img } }
+        if let hit = Self.thumbs.object(forKey: id as NSString) { imageView.image = hit; return }
+        imageView.image = nil
+        Task.detached(priority: .userInitiated) {
+            // Decode off the main thread so the 120 Hz strip never hitches.
+            guard let raw = VaultStore.shared.thumbnail(s) else { return }
+            let img = raw.preparingForDisplay() ?? raw
+            let px = img.size.width * img.scale * img.size.height * img.scale
+            Self.thumbs.setObject(img, forKey: id as NSString, cost: Int(px * 4))
+            await MainActor.run { if self.stickerId == id { self.imageView.image = img } }
         }
     }
 
     func setHalo(_ p: CGFloat?) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         halo.strokeEnd = p ?? 0
+        haloHi.strokeEnd = p ?? 0
         CATransaction.commit()
     }
 

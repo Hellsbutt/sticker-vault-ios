@@ -22,8 +22,6 @@ struct SettingsScreen: View {
     @State private var wifiOnly = SVSettings.wifiOnly
     @State private var apiKey = ""
     @State private var hasKey = Keychain.visionKey != nil
-    @State private var backup: BackupFile?
-    @State private var exporting = false
     @State private var restoring = false
 
     var body: some View {
@@ -38,7 +36,7 @@ struct SettingsScreen: View {
                         .onChange(of: sendMode) { SVSettings.sendMode = $0 }
                     Toggle("Animated stickers paste as GIF", isOn: $animGIF).onChange(of: animGIF) { SVSettings.animatedAsGIF = $0 }
                     Toggle("Haptics", isOn: $haptics).onChange(of: haptics) { SVSettings.haptics = $0 }
-                } header: { Text("Sending") } footer: { Text("Hold: gold ring and a tap at 1 s, copied at 1.5 s. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
+                } header: { Text("Sending") } footer: { Text("Hold: burgundy ring and a tap at 1 s, copied at 1.5 s. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
                 Section {
                     Toggle("Autocorrect", isOn: $autocorrect).onChange(of: autocorrect) { SVSettings.autocorrect = $0 }
                     Toggle("Auto-capitalise", isOn: $autoCap).onChange(of: autoCap) { SVSettings.autoCapitalize = $0 }
@@ -62,12 +60,12 @@ struct SettingsScreen: View {
                     Text(SVSettings.onlineStatus.isEmpty ? "Uses your own key (labels, web entities, text). Favourites are never changed without your review. The key is kept in the iPhone Keychain and never backed up." : SVSettings.onlineStatus)
                 }
                 Section {
-                    Button { makeBackup() } label: { row("externaldrive.badge.icloud", "Back up vault…", SVSettings.lastBackup.map { "Last: " + $0.formatted(date: .abbreviated, time: .shortened) }) }
+                    Button { BackupCenter.shared.export() } label: { row("externaldrive.badge.icloud", "Export backup…", SVSettings.lastBackup.map { "Last: " + $0.formatted(date: .abbreviated, time: .shortened) }) }
                     Button { restoring = true } label: { row("arrow.down.doc", "Restore / merge a backup…", nil) }
                     Button { Task { model.show(await PhotosExport.export(model.stickers(.favourites, query: "")), symbol: "photo.fill") } } label: { row("photo.on.rectangle.angled", "Export Favourites to Photos", nil) }
                     Button { Task { model.show(await PhotosExport.export(model.index.items), symbol: "photo.fill") } } label: { row("photo.stack", "Export all to Photos", "\(model.index.items.count)") }
                 } header: { Text("Backup & export") } footer: {
-                    Text("Back up saves one .zip (stickers, folders, tags, Favourites, Recent, settings). Choose Google Drive in the Files picker to keep it in Drive. Restoring merges: newest change wins, deletes are kept.")
+                    Text("Export asks what to back up (Favourites, any folder, or Everything), as one file or one file per folder. It keeps going in the background with progress and Cancel. Backups open on Android 3.2.1 too. Choose Google Drive in Files to keep them in Drive. Restoring merges: newest change wins; only an Everything backup carries deletions.")
                 }
                 Section("About") {
                     LabeledContent("Version", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") + " (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
@@ -78,9 +76,6 @@ struct SettingsScreen: View {
             }
             .scrollContentBackground(.hidden).background(Color.bg.ignoresSafeArea())
             .navigationTitle("Settings")
-            .fileExporter(isPresented: $exporting, document: backup, contentType: .zip, defaultFilename: "StickerVault-backup-\(Date().formatted(.iso8601.year().month().day()))") { r in
-                if case .success = r { SVSettings.lastBackup = Date(); model.show("Backup saved") } else if case .failure(let e) = r { model.show(e.localizedDescription, symbol: "exclamationmark.circle.fill") }
-            }
             .fileImporter(isPresented: $restoring, allowedContentTypes: [.zip]) { r in restore(r) }
         }
     }
@@ -100,26 +95,22 @@ struct SettingsScreen: View {
         }
     }
 
-    func makeBackup() {
-        model.busy = "Packing backup…"
-        Task.detached {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("StickerVault-backup.zip")
-            try? FileManager.default.removeItem(at: url)
-            let ok = (try? VaultStore.shared.writeBackup(to: url)) != nil
-            await MainActor.run {
-                model.busy = nil
-                if ok { backup = BackupFile(url: url); exporting = true } else { model.show("Backup failed", symbol: "exclamationmark.circle.fill") }
-            }
-        }
-    }
-
     func restore(_ r: Result<URL, Error>) {
         guard case .success(let u) = r else { return }
-        let ok = u.startAccessingSecurityScopedResource()
-        defer { if ok { u.stopAccessingSecurityScopedResource() } }
-        guard let d = try? Data(contentsOf: u) else { return }
-        do { let n = try VaultStore.shared.restoreBackup(d); model.show("Restored \(n) new sticker\(n == 1 ? "" : "s")"); model.runOfflineTags() }
-        catch { model.show("That file isn't a Sticker Vault backup", symbol: "exclamationmark.circle.fill") }
+        model.busy = "Restoring backup…"
+        Task.detached(priority: .userInitiated) {
+            let ok = u.startAccessingSecurityScopedResource()
+            defer { if ok { u.stopAccessingSecurityScopedResource() } }
+            let result: Result<Int, Error> = Result { try VaultStore.shared.restoreBackup(Data(contentsOf: u, options: .mappedIfSafe)) }
+            await MainActor.run {
+                model.busy = nil
+                switch result {
+                case .success(let n): model.show("Restored \(n) new sticker\(n == 1 ? "" : "s")"); model.runOfflineTags()
+                case .failure(let e as Zip.ZipError): model.show("That file isn't a Sticker Vault backup (\(e))", symbol: "exclamationmark.circle.fill")
+                case .failure(let e): model.show("Restore failed: " + BackupCenter.describe(e), symbol: "exclamationmark.circle.fill")
+                }
+            }
+        }
     }
 }
 
@@ -150,7 +141,7 @@ struct ReviewView: View {
                 Button("Skip all") { apply(nil, approve: false) }
                 Spacer()
                 Button("Approve picked") { apply(picked, approve: true) }.disabled(picked.isEmpty)
-                Button("Approve all") { apply(nil, approve: true) }.buttonStyle(PrimaryButton())
+                Button("Approve all") { apply(nil, approve: true) }.svProminentButton()
             }.padding().background(.ultraThinMaterial)
         }
     }
@@ -200,7 +191,7 @@ struct SnapchatGuide: View {
     var body: some View {
         List {
             Section("Send from the keyboard (fastest)") {
-                Text("1. Open a Snapchat chat and switch to the Sticker Vault keyboard.\n2. Hold a sticker until the gold ring fills (or double-tap / tap, per Settings).\n3. Tap and hold the message box › Paste › send.")
+                Text("1. Open a Snapchat chat and switch to the Sticker Vault keyboard.\n2. Hold a sticker until the burgundy ring fills (or double-tap / tap, per Settings).\n3. Tap and hold the message box › Paste › send.")
             }
             Section("Share from the app") {
                 Text("Open a sticker › Share › Snapchat › pick friends. Animated WebPs are always shared as their GIF copy.")

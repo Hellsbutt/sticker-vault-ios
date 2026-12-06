@@ -254,14 +254,33 @@ public final class VaultStore {
     }
 
     // MARK: backup / restore
+    /// Approximate packed size of a sticker (original + companion; media is stored uncompressed).
+    public func backupSize(_ s: Sticker) -> Int64 {
+        var b: Int64 = 0
+        for rel in [s.file, s.companion].compactMap({ $0 }) {
+            b += ((try? FileManager.default.attributesOfItem(atPath: url(rel).path))?[.size] as? NSNumber)?.int64Value ?? 0
+        }
+        return b
+    }
+
+    /// Picker rows with counts and sizes. Touches the disk for every file: call off the main thread.
+    public func backupRows() -> [BackupRow] { BackupPlanner.rows(index()) { backupSize($0) } }
+
+    /// v3.1 streaming export of one job (see BackupPlanner). Never holds more than one sticker in memory.
+    public func writeBackup(job: BackupJob, index i: VaultIndex, to sink: ZipSink,
+                            progress: (Int, Int) -> Bool) throws -> BackupWriter.Result {
+        let settings = job.full ? (try? JSONSerialization.data(withJSONObject: SVSettings.exportDict())) : nil
+        return try BackupWriter.write(job: job, index: i, settings: settings, fileURL: { self.url($0) },
+                                      encode: Self.encode, to: sink, progress: progress)
+    }
+
+    /// Whole vault in one zip (kept for callers that just want a full backup at a URL).
     public func writeBackup(to url: URL) throws {
         let i = index()
-        var entries: [(String, URL)] = []
-        for s in i.items { for rel in [s.file, s.companion].compactMap({ $0 }) { entries.append(("files/" + rel, self.url(rel))) } }
-        let settings = (try? JSONSerialization.data(withJSONObject: SVSettings.exportDict())) ?? Data()
-        try Zip.write(entries: entries.map { (name: $0.0, url: $0.1) },
-                      extra: [Zip.Entry(name: "sticker-vault-manifest.json", data: try Self.encode(i)),
-                              Zip.Entry(name: "sticker-vault-settings.json", data: settings)], to: url)
+        let job = BackupPlanner.jobs(.everythingScope(), index: i).first!
+        let sink = try FileSink(url: url)
+        _ = try writeBackup(job: job, index: i, to: sink) { _, _ in true }
+        try sink.close()
     }
 
     public func restoreBackup(_ data: Data) throws -> Int {
