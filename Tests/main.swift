@@ -454,6 +454,92 @@ check(GlassLevel.style(0.8) == .clear && GlassLevel.tintScale(1) < 0.4 && GlassL
 check(GlassLevel.clamp(-1) == 0 && GlassLevel.clamp(3) == 1, "glass clamp")
 // Settings exported in backups carry the theme/glass keys (Android only reads its own whitelist and ignores the rest)
 check(Credits.madeBy == "Made by Bright" && Credits.telegramURL == (Credits.TELEGRAM_HANDLE.isEmpty ? nil : URL(string: "https://t.me/" + Credits.TELEGRAM_HANDLE)), "credits")
+
+// ---- v3.1.4: selection ring + clipboard countdown ----
+check(ClipTimer.default == .s30 && ClipTimer.allCases.map(\.rawValue) == [15, 30, 60, 120, 300] && ClipTimer.m2.title == "2 min" && ClipTimer.s15.title == "15 s", "clipboard timer options, default 30 s")
+check(SelectionRing.holdProgress(0) == 0 && abs(SelectionRing.holdProgress(0.75) - 0.5) < 1e-9 && SelectionRing.holdProgress(SendGesture.holdSend) == 1 && SelectionRing.holdProgress(9) == 1 && SelectionRing.holdProgress(-1) == 0, "hold ring proportional to the hold duration")
+check(SelectionRing.holdProgress(1, duration: 2) == 0.5 && SelectionRing.holdProgress(1, duration: 0) == 1, "custom hold duration")
+check(SelectionRing.firstTapProgress == 0.5 && SelectionRing.doubleTapWindow == SendGesture.doubleTapGap, "first tap draws half; unwinds after the double-tap window")
+check(SelectionRing.drainFraction(now: 100, start: 100, expiry: 130) == 1 && abs(SelectionRing.drainFraction(now: 115, start: 100, expiry: 130) - 0.5) < 1e-9 && SelectionRing.drainFraction(now: 140, start: 100, expiry: 130) == 0, "ring unwinds over the timer")
+check(SelectionRing.counterText(remaining: 30) == "30" && SelectionRing.counterText(remaining: 29.2) == "30" && SelectionRing.counterText(remaining: 0.3) == "1" && SelectionRing.counterText(remaining: 0) == "0" && SelectionRing.remaining(now: 50, expiry: 40) == 0, "corner counter rounds up")
+check(SelectionRing.check(now: 10, expiry: 30, changeCount: 5, ours: 5) == .keep, "zoom keeps while ours and time left")
+check(SelectionRing.check(now: 30, expiry: 30, changeCount: 5, ours: 5) == .expired(clearClipboard: true), "timer drained: close + clear (still ours)")
+check(SelectionRing.check(now: 31, expiry: 30, changeCount: 6, ours: 5) == .replaced && SelectionRing.check(now: 10, expiry: 30, changeCount: 6, ours: 5) == .replaced, "something else copied: end zoom, never clear")
+check(SelectionRing.check(now: 10, expiry: 30, changeCount: 5, ours: 5, tapped: true) == .tapped, "early tap: close only (clipboard keeps its expiry)")
+let rp0 = SelectionRing.point(at: 0, width: 100, height: 100, radius: 10), rpH = SelectionRing.point(at: 0.5, width: 100, height: 100, radius: 10)
+let rpQ = SelectionRing.point(at: 0.25, width: 100, height: 100, radius: 10), rp1 = SelectionRing.point(at: 1, width: 100, height: 100, radius: 10)
+check(abs(rp0.x - 10) < 1e-9 && rp0.y == 0 && abs(rpH.x - 90) < 1e-6 && abs(rpH.y - 100) < 1e-6 && abs(rpQ.x - 100) < 1e-6 && abs(rpQ.y - 10) < 1e-6 && abs(rp1.x - 10) < 1e-6 && abs(rp1.y) < 1e-6, "ring head follows the rounded square clockwise from the top-left: \(rpQ) \(rpH)")
+let rpSq = SelectionRing.point(at: 0.125, width: 80, height: 80, radius: 0)
+check(abs(rpSq.x - 40) < 1e-9 && rpSq.y == 0, "square corners")
+
+// ---- v3.1.4: detailed tagger rules + minor blocklist ----
+for t in ["loli", "shota", "child", "aged_down", "younger", "toddler", "baby", "kindergarten_uniform", "tomoeda_elementary_school_uniform", "tokyo-3_middle_school_uniform", "onee-shota", "oppai_loli", "child_on_child", "randoseru", "young_link", "Teen", "little girl", "age_regression"] {
+    check(DetailedTags.isMinorSignal(t) && DetailedTags.isBlocked(t) && DetailedTags.readable(t) == nil, "minor tag \(t) is a signal and never emitted")
+}
+for t in ["school_uniform", "serafuku", "gym_uniform", "school_swimsuit", "teacher_and_student", "flat_chest", "petite", "gothic_lolita", "mother_and_daughter"] {
+    check(DetailedTags.isBlocked(t) && DetailedTags.readable(t) == nil, "ambiguous tag \(t) never emitted")
+}
+for t in ["babydoll", "cat_girl", "1girl", "cowboy_hat", "large_breasts", "smile", "aki_minoriko"] { check(!DetailedTags.isMinorSignal(t), "\(t) is not a minor signal") }
+check(DetailedTags.readable("1girl") == "female" && DetailedTags.readable("multiple_boys") == "males" && DetailedTags.readable("hat_(object)") == "hat" && DetailedTags.readable("long_hair") == "long hair", "readable words")
+check(DetailedTags.readable("solo") == nil && DetailedTags.readable("white_background") == nil && DetailedTags.readable("photoshop_(medium)") == nil && DetailedTags.readable("highres") == nil && DetailedTags.readable("explicit") == nil, "meta/noise dropped")
+check(DetailedTags.wdRating(general: 0.9, sensitive: 0.1, questionable: 0, explicit: 0) == .safe && DetailedTags.wdRating(general: 0.2, sensitive: 0.5, questionable: 0.1, explicit: 0) == .suggestive
+      && DetailedTags.wdRating(general: 0.1, sensitive: 0.2, questionable: 0.6, explicit: 0.1) == .suggestive && DetailedTags.wdRating(general: 0, sensitive: 0.1, questionable: 0.3, explicit: 0.7) == .explicit, "WD rating mapping")
+typealias DC = DetailedTags.Candidate
+let dAdult = DetailedTags.combine([DC("1girl", 0.9, wd: true), DC("nude", 0.8, wd: true), DC("sex", 0.7), DC("long_hair", 0.6, wd: true), DC("long_hair", 0.5), DC("white_background", 0.9, wd: true), DC("smile", 0.3, wd: true), DC("hatsune_miku", 0.9, wd: true, category: 4)],
+                                  wdRating: (0.05, 0.1, 0.25, 0.6))
+check(dAdult.rating == .explicit && !dAdult.suppressed && dAdult.tags.first == "explicit" && dAdult.tags.contains("female") && dAdult.tags.contains("sex") && dAdult.tags.contains("long hair")
+      && !dAdult.tags.contains("smile") && !dAdult.tags.contains("hatsune miku") && dAdult.tags.filter { $0 == "long hair" }.count == 1, "adult explicit sticker: rating + acts, thresholds, no characters/meta: \(dAdult.tags)")
+let dUp = DetailedTags.combine([DC("penis", 0.7)], wdRating: (0.9, 0.05, 0.03, 0.02))
+check(dUp.rating == .explicit, "explicit acts upgrade the WD rating")
+let dSug = DetailedTags.combine([DC("cleavage", 0.6, wd: true)], wdRating: nil)
+check(dSug.rating == .suggestive && dSug.tags == ["suggestive", "cleavage"], "suggestive without WD: \(dSug.tags)")
+let dMinor = DetailedTags.combine([DC("1girl", 0.9, wd: true), DC("nude", 0.8, wd: true), DC("loli", 0.22, wd: true)], wdRating: (0, 0, 0.2, 0.8))
+check(dMinor.suppressed && dMinor.tags.isEmpty && dMinor.rating == nil, "any minor signal (even at 0.22) suppresses every detailed tag")
+let dSchool = DetailedTags.combine([DC("school_uniform", 0.5, wd: true), DC("panties", 0.7, wd: true)], wdRating: (0.1, 0.3, 0.5, 0.1))
+check(dSchool.suppressed && dSchool.tags.isEmpty, "school uniform + suggestive → suppressed")
+let dSchoolSafe = DetailedTags.combine([DC("school_uniform", 0.5, wd: true), DC("smile", 0.8, wd: true)], wdRating: (0.9, 0.05, 0.03, 0.02))
+check(!dSchoolSafe.suppressed && dSchoolSafe.tags == ["safe", "smile"], "safe school sticker keeps safe tags, uniform tag stripped: \(dSchoolSafe.tags)")
+check(DetailedTags.combine([DC("nude", 0.8, wd: true)], wdRating: (0, 0.1, 0.8, 0.1), vision: ["kid", "smile"]).suppressed, "Vision kid/baby label suppresses detailed tags")
+check(DetailedTags.combine((0..<60).map { DC("tag_\($0)x", 0.9 - Float($0) * 0.001, wd: true) }, wdRating: (1, 0, 0, 0)).tags.count == DetailedTags.maxTags + 1, "capped at maxTags + rating")
+// The real model vocabularies: nothing minor-related can ever come out of readable().
+let tagDir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/tagger")
+if let joyTxt = try? String(contentsOf: tagDir.appendingPathComponent("JoyTag-tags.txt"), encoding: .utf8), let wdTxt = try? String(contentsOf: tagDir.appendingPathComponent("WDTagger-tags.csv"), encoding: .utf8) {
+    let joy = joyTxt.split(whereSeparator: \.isNewline).map(String.init)
+    let wd = DetailedTags.parseWDCSV(wdTxt)
+    check(joy.count == 5813 && wd.names.count == 10861 && wd.categories.count == 10861 && wd.names[0] == "general" && wd.categories[0] == 9 && wd.categories[4] == 0, "vocab files: JoyTag 5813, WD 10861 with categories")
+    let all = Set(joy + wd.names)
+    let minorWords: Set<String> = ["child", "children", "kid", "kids", "baby", "babies", "toddler", "young", "younger", "teen", "teens", "school", "elementary", "kindergarten", "infant", "minor", "underage", "serafuku", "student", "schoolgirl", "schoolboy", "lolita", "petite"]
+    let leak = all.compactMap { DetailedTags.readable($0) }.filter { r in r.contains("loli") || r.contains("shota") || r.split(whereSeparator: { !$0.isLetter }).contains { minorWords.contains($0.lowercased()) } }
+    check(leak.isEmpty, "no readable tag from either vocabulary mentions a minor term: \(leak.prefix(10))")
+    let signals = all.filter(DetailedTags.isMinorSignal).count, emitted = all.compactMap(DetailedTags.readable).count
+    check(signals > 30 && emitted > 10000, "vocab coverage: \(signals) minor-signal tags, \(emitted) emittable")
+    print("detailed vocab: \(all.count) tags, \(signals) minor signals, \(emitted) emittable")
+} else { check(false, "tagger vocab files missing at \(tagDir.path)") }
+
+// ---- v3.1.4: Share extension intake ----
+let utTree: [String: [String]] = ["public.mpeg-4": ["public.movie"], "com.apple.quicktime-movie": ["public.movie"], "public.movie": ["public.data"], "org.webmproject.webm": ["public.movie"],
+    "public.jpeg": ["public.image"], "public.heic": ["public.image"], "public.png": ["public.image"], "com.compuserve.gif": ["public.image"], "org.webmproject.webp": ["public.image"],
+    "public.file-url": ["public.url"], "public.url": [], "public.zip-archive": ["public.data"], "public.image": ["public.data"]]
+func utConforms(_ a: String, _ b: String) -> Bool { a == b || (utTree[a] ?? []).contains { utConforms($0, b) } }
+func cls(_ t: [String]) -> ShareIntake.Kind? { ShareIntake.classify(t, conforms: utConforms) }
+check(cls(["com.apple.live-photo", "public.heic", "public.jpeg"]) == .livePhoto && cls(["com.apple.live-photo-bundle", "public.jpeg"]) == .livePhoto, "Live Photo beats its own still")
+check(cls(["public.mpeg-4"]) == .movie && cls(["com.apple.quicktime-movie"]) == .movie && cls(["org.webmproject.webm"]) == .webm, "videos and WebM")
+check(cls(["com.compuserve.gif", "public.url"]) == .gif && cls(["public.png", "public.url"]) == .image && cls(["org.webmproject.webp"]) == .webp, "images (originals) beat their link")
+check(cls(["public.url"]) == .webLink && cls(["public.file-url"]) == .fileURL && cls(["public.zip-archive"]) == .zip && cls(["public.plain-text"]) == nil, "links, files, zips, unsupported")
+check(ShareIntake.isDownloadable(URL(string: "https://example.com/a.gif")!) && ShareIntake.isDownloadable(URL(string: "http://x.org/b")!) && !ShareIntake.isDownloadable(URL(string: "file:///etc/passwd")!) && !ShareIntake.isDownloadable(URL(string: "ftp://x/y.png")!) && !ShareIntake.isDownloadable(URL(string: "data:image/png;base64,AA")!), "only http(s) links download")
+let gifBytes = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0]), pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0])
+check(ShareIntake.judge(status: 200, mime: "image/gif", bytes: gifBytes) == .ok(kind: "gif") && ShareIntake.judge(status: 200, mime: "application/octet-stream", bytes: pngBytes) == .ok(kind: "png"), "image downloads accepted by their bytes")
+if case .notImage = ShareIntake.judge(status: 200, mime: "text/html; charset=utf-8", bytes: Data("<!doctype html><html>".utf8)) {} else { check(false, "web page rejected") }
+if case .notImage = ShareIntake.judge(status: 200, mime: "image/png", bytes: Data("<html>not really</html>".utf8)) {} else { check(false, "fake image/* rejected by sniffing") }
+check(ShareIntake.judge(status: 404, mime: "image/png", bytes: pngBytes) == .httpError(404) && ShareIntake.judge(status: 200, mime: "image/png", bytes: Data(count: ShareIntake.maxDownloadBytes + 1)) == .tooBig, "HTTP errors and >25 MB rejected")
+check(ImageSniff.isWebM(Data([0x1A, 0x45, 0xDF, 0xA3, 0x9F])) && !ImageSniff.isWebM(gifBytes), "WebM magic")
+let vp6 = VideoPlan.attempts(duration: 30), vp3 = VideoPlan.attempts(duration: 3), vpShort = VideoPlan.attempts(duration: 0.5)
+check(vp6.allSatisfy { $0.frameBytes <= VideoPlan.frameBudgetBytes } && vp3.allSatisfy { $0.frameBytes <= VideoPlan.frameBudgetBytes }, "every attempt fits the share-extension frame budget (40 MB)")
+check(vp6.first!.frames == 90 && vp6.first!.fps == 15 && vp6.allSatisfy { Double($0.frames) / Double($0.fps) <= 6.0001 }, "long videos trimmed to the first 6 s: \(vp6.first!)")
+check(vp3.first!.side > vp6.first!.side && vp3.first!.side <= 512 && vpShort.first!.side == 512, "shorter clips get bigger frames: \(vp3.first!) \(vpShort.first!)")
+check(vp6.last!.side < vp6.first!.side && Set(vp6.map { "\($0)" }).count == vp6.count, "fallbacks get smaller, no repeats")
+check(VideoPlan.times(VideoPlan.Attempt(side: 256, fps: 10, frames: 4)) == [0, 0.1, 0.2, 0.3] && VideoPlan.delay(fps: 15) == 0.07 && VideoPlan.delay(fps: 10) == 0.1, "frame times + GIF delays")
+check(VideoPlan.maxFileBytes < AnimPlan.maxFileBytes && VideoPlan.attempts(duration: .nan).first!.frames == 90, "video stickers stay under the keyboard's 12 MB animation cap")
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

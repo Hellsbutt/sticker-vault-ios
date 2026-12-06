@@ -44,6 +44,12 @@
 			<key>UTTypeConformsTo</key><array><string>public.zip-archive</string></array>
 			<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>wastickers</string></array></dict>
 		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key><string>org.webmproject.webm</string>
+			<key>UTTypeDescription</key><string>WebM video</string>
+			<key>UTTypeConformsTo</key><array><string>public.movie</string></array>
+			<key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>webm</string></array><key>public.mime-type</key><array><string>video/webm</string></array></dict>
+		</dict>
 	</array>
 	<key>LSRequiresIPhoneOS</key><true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>

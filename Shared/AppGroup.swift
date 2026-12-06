@@ -66,6 +66,10 @@ public enum SVSettings {
     public static var glass: Double { get { GlassLevel.clamp(d.object(forKey: "glassLevel") as? Double ?? GlassLevel.normal) } set { d.set(GlassLevel.clamp(newValue), forKey: "glassLevel") } }
     /// Bumped on every appearance change so the keyboard and share extension know to refresh.
     public static var themeStamp: Double { get { d.double(forKey: "themeStamp") } set { d.set(newValue, forKey: "themeStamp") } }
+    /// How long a copied sticker stays on the clipboard (keyboard countdown + UIPasteboard expiry).
+    public static var clipTimer: ClipTimer { get { ClipTimer(rawValue: d.integer(forKey: "clipTimer")) ?? .default } set { d.set(newValue.rawValue, forKey: "clipTimer") } }
+    /// Detailed explicit/style tags from the on-device JoyTag / WD models (default on).
+    public static var detailedTags: Bool { get { d.object(forKey: "detailedTags") as? Bool ?? true } set { d.set(newValue, forKey: "detailedTags") } }
     public static var onlineTags: Bool { get { d.bool(forKey: "onlineTags") } set { d.set(newValue, forKey: "onlineTags") } }
     public static var wifiOnly: Bool { get { d.object(forKey: "wifiOnly") as? Bool ?? true } set { d.set(newValue, forKey: "wifiOnly") } }
     public static var onlineBackoffUntil: Date? { get { d.object(forKey: "onlineBackoff") as? Date } set { d.set(newValue, forKey: "onlineBackoff") } }
@@ -77,10 +81,10 @@ public enum SVSettings {
     /// Settings exported in backups (never the Cloud Vision key, which lives in the Keychain).
     public static func exportDict() -> [String: Any] {
         ["sendMode": sendMode.rawValue, "haptics": haptics, "keySound": keySound, "autocorrect": autocorrect,
-         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "animatePreviews": animatePreviews, "autoTagNew": autoTagNew, "emotionTags": emotionTags, "haloTheme": haloTheme, "glassLevel": glass, "themeHex": themeHex.map { ThemeMath.hexString($0) } ?? "", "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
+         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "animatePreviews": animatePreviews, "autoTagNew": autoTagNew, "emotionTags": emotionTags, "haloTheme": haloTheme, "glassLevel": glass, "clipTimer": clipTimer.rawValue, "detailedTags": detailedTags, "themeHex": themeHex.map { ThemeMath.hexString($0) } ?? "", "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
     }
     public static func importDict(_ x: [String: Any]) {
-        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "animatePreviews", "autoTagNew", "emotionTags", "haloTheme", "glassLevel", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
+        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "animatePreviews", "autoTagNew", "emotionTags", "haloTheme", "glassLevel", "clipTimer", "detailedTags", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
         if let h = x["themeHex"] as? String { themeHex = ThemeMath.parseHex(h) }
     }
 }

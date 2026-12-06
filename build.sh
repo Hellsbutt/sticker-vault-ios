@@ -6,8 +6,10 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
-VERSION="${VERSION:-3.1.3}"
-BUILDNUM="${BUILDNUM:-5}"
+VERSION="${VERSION:-3.1.4}"
+BUILDNUM="${BUILDNUM:-6}"
+# Detailed-tagger Core ML packages (too big for git; regenerate with models/convert.py, see models/README.md).
+MODELS="${SV_MODELS:-$TOP/models-src}"
 L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
 S="$TOP/theos/swift63/usr"; SDK="$TOP/theos/sdks-new/iPhoneOS26.5.sdk"; R="$TOP/theos/swift63-ios-res"
 [ -x "$S/bin/swiftc" ] && [ -d "$SDK" ] && [ -f "$R/module.modulemap" ] || { echo "Run ./setup-sdk26.sh first"; exit 1; }
@@ -22,7 +24,7 @@ SWIFT=( "$S/bin/swiftc" -target arm64-apple-ios17.0 -sdk "$SDK" -resource-dir "$
 
 echo "== App"
 "${SWIFT[@]}" -module-name StickerVault "$HERE"/Shared/*.swift "$HERE"/App/*.swift -o "$APP/StickerVault" \
-  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks \
+  -framework UIKit -framework SwiftUI -framework Vision -framework Photos -framework PhotosUI -framework Network -framework BackgroundTasks -framework CoreML \
   -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels -Xlinker -weak_framework -Xlinker FoundationModels
 echo "== Keyboard"
 KB="$APP/PlugIns/StickerVaultKeyboard.appex"; mkdir -p "$KB"
@@ -31,7 +33,7 @@ KB="$APP/PlugIns/StickerVaultKeyboard.appex"; mkdir -p "$KB"
 echo "== Share"
 SH="$APP/PlugIns/StickerVaultShare.appex"; mkdir -p "$SH"
 "${SWIFT[@]}" -application-extension -module-name StickerVaultShare "$HERE"/Shared/*.swift "$HERE"/Share/*.swift -o "$SH/StickerVaultShare" \
-  -framework UIKit -framework Foundation -Xlinker -e -Xlinker _NSExtensionMain
+  -framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework Photos -Xlinker -e -Xlinker _NSExtensionMain
 
 echo "== Bundles"
 sub() { sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILDNUM/g" "$1" > "$2"; }
@@ -39,6 +41,10 @@ sub "$HERE/Resources/App-Info.plist" "$APP/Info.plist"
 sub "$HERE/Resources/Keyboard-Info.plist" "$KB/Info.plist"
 sub "$HERE/Resources/Share-Info.plist" "$SH/Info.plist"
 cp "$HERE"/Resources/icons/AppIcon[67]*.png "$APP/"
+cp "$HERE/Resources/tagger/JoyTag-tags.txt" "$HERE/Resources/tagger/WDTagger-tags.csv" "$APP/"
+for m in JoyTag WDTagger; do
+  if [ -d "$MODELS/$m.mlpackage" ]; then cp -R "$MODELS/$m.mlpackage" "$APP/"; else echo "WARNING: $m.mlpackage missing: detailed tags will be hidden"; fi
+done
 cp "$HERE/Resources/words.txt" "$HERE/Resources/SCOWL-LICENSE.txt" "$KB/"
 for b in "$APP" "$KB" "$SH"; do printf 'APPL????' > "$b/PkgInfo"; done
 printf 'XPC!????' > "$KB/PkgInfo"; printf 'XPC!????' > "$SH/PkgInfo"

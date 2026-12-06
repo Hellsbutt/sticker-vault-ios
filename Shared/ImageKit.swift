@@ -5,18 +5,7 @@ import UniformTypeIdentifiers
 
 public enum ImageKit {
     /// Detects the format from magic bytes. Returns (kind, file extension) or nil if not an image we keep.
-    public static func sniff(_ d: Data) -> (kind: String, ext: String)? {
-        let b = [UInt8](d.prefix(32))
-        if b.count >= 6, b[0] == 0x47, b[1] == 0x49, b[2] == 0x46 { return ("gif", "gif") }
-        if b.count >= 12, b[0] == 0x52, b[1] == 0x49, b[2] == 0x46, b[3] == 0x46, b[8] == 0x57, b[9] == 0x45, b[10] == 0x42, b[11] == 0x50 { return ("webp", "webp") }
-        if b.count >= 8, b[0] == 0x89, b[1] == 0x50, b[2] == 0x4E, b[3] == 0x47 { return ("png", "png") }
-        if b.count >= 3, b[0] == 0xFF, b[1] == 0xD8, b[2] == 0xFF { return ("jpeg", "jpg") }
-        if b.count >= 12, b[4] == 0x66, b[5] == 0x74, b[6] == 0x79, b[7] == 0x70 {
-            let brand = String(bytes: b[8..<12], encoding: .ascii) ?? ""
-            if ["heic", "heix", "hevc", "heim", "heis", "mif1", "msf1", "avif", "avis"].contains(brand) { return ("heic", "heic") }
-        }
-        return nil
-    }
+    public static func sniff(_ d: Data) -> (kind: String, ext: String)? { ImageSniff.kind(d) }
 
     public static func source(_ d: Data) -> CGImageSource? {
         CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
@@ -120,8 +109,11 @@ public enum ImageKit {
 
 /// Puts a sticker on the clipboard the way chat apps (Snapchat, WhatsApp, iMessage) accept it.
 public enum StickerClipboard {
-    public static func copy(_ url: URL, animated: Bool) -> Bool {
-        guard let data = try? Data(contentsOf: url) else { return false }
+    public static func copy(_ url: URL, animated: Bool) -> Bool { copyCounting(url, animated: animated, expiry: SVSettings.clipTimer.seconds) != nil }
+
+    /// Copies with .localOnly and an expiry; returns the pasteboard changeCount right after (to know later if it's still ours).
+    public static func copyCounting(_ url: URL, animated: Bool, expiry: TimeInterval) -> Int? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
         var item: [String: Any]
         if animated && SVSettings.animatedAsGIF {
             item = [UTType.gif.identifier: data]
@@ -131,7 +123,7 @@ public enum StickerClipboard {
             let kind = ImageKit.sniff(data)?.kind
             item = [kind == "jpeg" ? UTType.jpeg.identifier : UTType.png.identifier: data]
         }
-        UIPasteboard.general.setItems([item], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
-        return true
+        UIPasteboard.general.setItems([item], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(expiry)])
+        return UIPasteboard.general.changeCount
     }
 }

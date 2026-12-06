@@ -76,11 +76,22 @@ final class FramePlayer: @unchecked Sendable {
 /// One shared CADisplayLink drives every visible animated cell. Only on-screen cells animate (at most
 /// AnimPlan.maxPlayers, within AnimPlan.budgetBytes); everything is released when the panel hides, a cell scrolls
 /// off, the setting is turned off, or iOS sends a memory warning.
+/// Anything KeyAnimator can drive: grid cells and the zoomed-sticker overlay.
+@MainActor
+protocol AnimTarget: AnyObject {
+    var isShownOnScreen: Bool { get }
+    /// Decode size in pixels (cells cap at 256; the zoom asks for more).
+    var animPixels: Int { get }
+    var frame: CGRect { get }
+    func show(frame cg: CGImage)
+    func showStill()
+}
+
 @MainActor
 final class KeyAnimator {
     static let shared = KeyAnimator()
 
-    private struct Slot { weak var cell: StickerKeyCell?; var sticker: Sticker; var player: FramePlayer? }
+    private struct Slot { weak var cell: AnimTarget?; var sticker: Sticker; var player: FramePlayer? }
     private var slots: [ObjectIdentifier: Slot] = [:]
     private var link: CADisplayLink?
     private var suspended = false
@@ -90,13 +101,13 @@ final class KeyAnimator {
     var usedBytes: Int { slots.values.reduce(0) { $0 + ($1.player?.bytes ?? 0) } }
     var activePlayers: Int { slots.values.filter { $0.player != nil }.count }
 
-    func attach(_ cell: StickerKeyCell, sticker: Sticker) {
+    func attach(_ cell: AnimTarget, sticker: Sticker) {
         guard SVSettings.animatePreviews, !failed.contains(sticker.id) else { return }
         slots[ObjectIdentifier(cell)] = Slot(cell: cell, sticker: sticker, player: nil)
         kick()
     }
 
-    func detach(_ cell: StickerKeyCell) {
+    func detach(_ cell: AnimTarget) {
         if let s = slots.removeValue(forKey: ObjectIdentifier(cell)) { s.player?.stop() }
         if slots.isEmpty { link?.isPaused = true }
     }
@@ -139,7 +150,7 @@ final class KeyAnimator {
         for (k, s, cell) in waiting {
             guard cell.isShownOnScreen else { continue }
             guard active < AnimPlan.maxPlayers else { break }
-            let px = max(32, min(256, Int((cell.bounds.width - 10) * UIScreen.main.scale)))
+            let px = cell.animPixels
             guard let p = FramePlayer(url: VaultStore.shared.fileURL(s.sticker), px: px) else { failed.insert(s.sticker.id); slots[k] = nil; continue }
             guard AnimPlan.canStart(activePlayers: active, usedBytes: used, adding: p.bytes) else { break }
             p.start(at: now); slots[k]?.player = p; active += 1; used += p.bytes

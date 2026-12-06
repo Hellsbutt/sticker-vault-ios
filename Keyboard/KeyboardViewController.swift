@@ -46,6 +46,8 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
     private var holdCell: StickerKeyCell?
     private var holdSticker: Sticker?
     private var holdArmed = false
+    private var zoom: StickerZoomView?
+    private var halfRing: (id: String, cell: StickerKeyCell, unwind: DispatchWorkItem)?
     private var holdSent = false
 
     override func loadView() {
@@ -91,7 +93,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         updateReturnKey(); autoShift(); refreshSuggestions()
     }
 
-    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); suggester.save(); KeyAnimator.shared.suspend() }
+    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); suggester.save(); zoom?.dismissNow(); cancelHalfRing(); KeyAnimator.shared.suspend() }
 
     private var themeStampSeen: Double = -1
     /// Settings › Appearance (theme colour, halo colour, glass level) is read from the app group each time the keyboard appears.
@@ -229,6 +231,7 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
     // MARK: modes
     private func setMode(_ m: Mode) {
         mode = m
+        zoom?.dismissNow(); stickerCV.isHidden = false
         content.subviews.forEach { $0.removeFromSuperview() }
         let w = view.bounds.width > 0 ? view.bounds.width : UIScreen.main.bounds.width
         let pad = SVMetrics.margin(for: w) - 8
@@ -400,11 +403,42 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         switch SVSettings.sendMode {
         case .tap: send(s, cell: cell)
         case .doubleTap:
-            if doubleTap.tap(s.id, at: CACurrentMediaTime()) { send(s, cell: cell) }
-            else { cell?.pressed(true); DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { cell?.pressed(false) } }
+            if doubleTap.tap(s.id, at: CACurrentMediaTime()) {
+                // Second tap: close the ring, then copy + zoom.
+                let c = (halfRing?.id == s.id ? halfRing?.cell : nil) ?? cell
+                halfRing?.unwind.cancel(); halfRing = nil
+                if let c {
+                    c.animateHalo(to: 1, duration: 0.14)
+                    PortalSparks.shared.orbit(c.layer, rect: c.bounds.insetBy(dx: 1.5, dy: 1.5))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in self?.send(s, cell: c) }
+                } else { send(s, cell: nil) }
+            } else {
+                cell?.pressed(true); DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { cell?.pressed(false) }
+                if let c = cell { showHalfRing(s, cell: c) }
+            }
         case .hold:
             toast("Hold the sticker to send it")
         }
+    }
+
+    /// Double-tap mode, first tap: half the ring draws with embers at its head; it unwinds if no second tap comes.
+    private func showHalfRing(_ s: Sticker, cell: StickerKeyCell) {
+        cancelHalfRing()
+        PortalSparks.shared.colorize(SVColor.accent.resolvedColor(with: traitCollection), highlight: SVColor.accentHighlight.resolvedColor(with: traitCollection))
+        cell.animateHalo(to: CGFloat(SelectionRing.firstTapProgress), duration: 0.16)
+        PortalSparks.shared.follow(cell.layer, at: cell.ringPoint(CGFloat(SelectionRing.firstTapProgress)))
+        let work = DispatchWorkItem { [weak self, weak cell] in
+            guard let self, let cell else { return }
+            self.halfRing = nil
+            cell.animateHalo(to: 0, duration: 0.3)
+            PortalSparks.shared.stopAndDetach(after: 0.5)
+        }
+        halfRing = (s.id, cell, work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + SelectionRing.doubleTapWindow + 0.05, execute: work)
+    }
+    private func cancelHalfRing() {
+        guard let h = halfRing else { return }
+        h.unwind.cancel(); h.cell.setHalo(nil); PortalSparks.shared.stopAndDetach(after: 0); halfRing = nil
     }
 
     @objc private func clipHold(_ g: UILongPressGestureRecognizer) {
@@ -450,10 +484,15 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
             let link = CADisplayLink(target: self, selector: #selector(holdTick))
             if #available(iOS 15.0, *) { link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120) }
             link.add(to: .main, forMode: .common); holdLink = link
+            cancelHalfRing()
+            PortalSparks.shared.colorize(SVColor.accent.resolvedColor(with: traitCollection), highlight: SVColor.accentHighlight.resolvedColor(with: traitCollection))
         case .ended, .cancelled, .failed:
             holdLink?.invalidate(); holdLink = nil
             holdCell?.pressed(false)
-            if !holdSent { holdCell?.setHalo(nil) }
+            if !holdSent, SVSettings.sendMode == .hold, let c = holdCell {
+                // Let go early: the ring unwinds and the embers die out.
+                c.animateHalo(to: 0, duration: 0.22); PortalSparks.shared.stopAndDetach(after: 0.5)
+            } else if !holdSent { holdCell?.setHalo(nil) }
             if SVSettings.sendMode != .hold, g.state == .ended, let s = holdSticker, let ip = stickerCV.indexPathForItem(at: g.location(in: stickerCV)) {
                 if stickers.indices.contains(ip.item), stickers[ip.item].id == s.id { collectionView(stickerCV, didSelectItemAt: ip) }
             }
@@ -464,11 +503,16 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
 
     @objc private func holdTick() {
         let elapsed = CACurrentMediaTime() - holdStart
-        guard let p = SendGesture.holdProgress(elapsed) else { return }
-        if !holdArmed { holdArmed = true; impact(.medium) }
-        holdCell?.setHalo(CGFloat(p))
+        // The ring draws in step with the hold duration (full at SendGesture.holdSend), embers at its head.
+        let p = SelectionRing.holdProgress(elapsed)
+        if !holdArmed, elapsed >= SendGesture.holdArm { holdArmed = true; impact(.medium) }
+        if let c = holdCell {
+            c.setHalo(CGFloat(p))
+            PortalSparks.shared.follow(c.layer, at: c.ringPoint(CGFloat(p)), intensity: Float(0.4 + 0.6 * p))
+        }
         if p >= 1, !holdSent, let s = holdSticker {
             holdSent = true; holdLink?.invalidate(); holdLink = nil
+            if let c = holdCell { PortalSparks.shared.orbit(c.layer, rect: c.bounds.insetBy(dx: 1.5, dy: 1.5)) }
             send(s, cell: holdCell)
         }
     }
@@ -477,17 +521,39 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         guard hasFullAccess else {
             toast("Turn on Allow Full Access: Settings › General › Keyboard › Keyboards › Sticker Vault", seconds: 4); return
         }
-        guard StickerClipboard.copy(store.shareURL(s), animated: s.animated) else { toast("Couldn't read that sticker"); return }
+        let expiry = SVSettings.clipTimer.seconds
+        guard let count = StickerClipboard.copyCounting(store.shareURL(s), animated: s.animated, expiry: expiry) else {
+            cell?.animateHalo(to: 0, duration: 0.2); PortalSparks.shared.stopAndDetach(); toast("Couldn't read that sticker"); return
+        }
         store.markUsed(s.id)
         if SVSettings.haptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
-        if let c = cell {
-            c.setHalo(1)
-            UIView.animate(withDuration: 0.12, animations: { c.transform = CGAffineTransform(scaleX: 1.08, y: 1.08) }) { _ in
-                SVAnim.spring { c.transform = .identity }
-                UIView.animate(withDuration: 0.4, delay: 0.3) { c.halo.opacity = 0 } completion: { _ in c.setHalo(nil); c.halo.opacity = 1 }
-            }
-        }
+        presentZoom(s, cell: cell, expiry: expiry, changeCount: count)
         toast("Copied ✓  Tap the message box › Paste")
+    }
+
+    /// The copied sticker zooms to fill the sticker panel; its ring unwinds over the clipboard timer.
+    private func presentZoom(_ s: Sticker, cell: StickerKeyCell?, expiry: TimeInterval, changeCount: Int) {
+        zoom?.dismissNow()
+        let host = content
+        let z = StickerZoomView(frame: content.bounds)
+        z.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.addSubview(z)
+        let fromFrame = cell.map { $0.convert($0.imageView.frame, to: z) }
+        let still = cell?.imageView.image
+        cell?.setHalo(nil); cell?.transform = .identity
+        z.onClose = { [weak self, weak z] cleared in
+            guard let self else { return }
+            if self.zoom === z { self.zoom = nil }
+            self.stickerCV.isHidden = false
+            if cleared { self.toast("Clipboard cleared", seconds: 1.2) }
+        }
+        zoom = z
+        z.present(s, image: still, from: fromFrame, duration: expiry, changeCount: changeCount)
+        // Cells under the zoom stop decoding (KeyAnimator frees their players) so the big player has the budget.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak z] in
+            guard let self, let z, self.zoom === z, !z.closing else { return }
+            self.stickerCV.isHidden = true
+        }
     }
 
     // MARK: typing

@@ -1,12 +1,13 @@
 import UIKit
 import UniformTypeIdentifiers
+import Photos
 
 /// "Share → Sticker Vault" from any app (Photos, Files, WhatsApp, Safari, Telegram…): pick a folder and import.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
     private let store = VaultStore.shared
     private var folders: [Folder] = []
-    private var payload: [(Data, String?)] = []
+    private var payload: [Item] = []
     private var selected: String?? = .some(nil)
     private let table = UITableView(frame: .zero, style: .insetGrouped)
     private let preview = UIStackView()
@@ -39,57 +40,170 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
         load()
     }
 
+    /// One shared attachment, loaded but not yet converted (videos convert at Add time, one at a time, to stay in memory).
+    enum Item {
+        case data(Data, String?)
+        case video(URL, String?, webm: Bool)
+        case live(still: Data?, video: URL?, String?)
+        case failed(String)
+    }
+
     private func load() {
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        let group = DispatchGroup()
-        var got: [(Data, String?)] = []
-        let lock = NSLock()
-        for p in providers {
+        Task { @MainActor in
+            var got: [Item] = []
+            for p in providers { got.append(await self.loadOne(p)) }        // sequential: big videos never overlap in memory
+            self.loaded(got)
+        }
+    }
+
+    private func loadOne(_ p: NSItemProvider) async -> Item {
+        let kind = ShareIntake.classify(p.registeredTypeIdentifiers) { a, b in UTType(a)?.conforms(to: UTType(b) ?? .data) ?? false }
+        let name = p.suggestedName
+        switch kind {
+        case .livePhoto:
+            if p.canLoadObject(ofClass: PHLivePhoto.self), let live = await loadObject(p, PHLivePhoto.self) {
+                let parts = await MediaConvert.liveParts(live)
+                if parts.still != nil || parts.video != nil { return .live(still: parts.still, video: parts.video, name) }
+            }
+            // No motion available: fall back to the still image.
+            for t in [UTType.heic, .jpeg, .png, .image] where p.hasItemConformingToTypeIdentifier(t.identifier) {
+                if let d = await loadData(p, t.identifier) { return .data(d, name) }
+            }
+            return .failed("Couldn't read that Live Photo.")
+        case .movie, .webm:
+            let t = kind == .webm ? ShareIntake.webmType : (ShareIntake.movieTypes.first { p.hasItemConformingToTypeIdentifier($0) } ?? "public.movie")
+            if let u = await loadFile(p, t) { return .video(u, name, webm: kind == .webm) }
+            return .failed("Couldn't read that video.")
+        case .webLink:
+            guard let u = await loadObject(p, NSURL.self) as URL? else { return .failed("Couldn't read that link.") }
+            switch await MediaConvert.download(u) {
+            case .success(let (d, n)): return .data(d, n)
+            case .failure(.undecodable(let why)): return .failed(why)
+            case .failure(.tooBig): return .failed("That image is over 25 MB.")
+            case .failure: return .failed("Couldn't import that link.")
+            }
+        case .gif, .webp, .image, .zip, .fileURL, .data:
             // Prefer the original bytes (keeps GIF/WebP animation) over a re-encoded UIImage.
             let types = [UTType.gif, UTType("org.webmproject.webp"), UTType.png, UTType.heic, UTType.jpeg, UTType.image, UTType.zip, UTType.fileURL, UTType.data].compactMap { $0 }
-            guard let t = types.first(where: { p.hasItemConformingToTypeIdentifier($0.identifier) }) else { continue }
-            group.enter()
-            p.loadDataRepresentation(forTypeIdentifier: t.identifier) { data, _ in
-                defer { group.leave() }
-                guard var d = data else { return }
-                var name = p.suggestedName
-                if t == .fileURL, let s = String(data: d, encoding: .utf8), let u = URL(string: s), let fd = try? Data(contentsOf: u) { d = fd; name = u.lastPathComponent }
-                lock.lock(); got.append((d, name)); lock.unlock()
+            guard let t = types.first(where: { p.hasItemConformingToTypeIdentifier($0.identifier) }), var d = await loadData(p, t.identifier) else { return .failed("Couldn't read an item.") }
+            var n = name
+            if t == .fileURL, let s = String(data: d, encoding: .utf8), let u = URL(string: s) {
+                let ext = u.pathExtension.lowercased()
+                if ["mp4", "mov", "m4v", "webm"].contains(ext) { return .video(u, u.lastPathComponent, webm: ext == "webm") }
+                if let fd = try? Data(contentsOf: u) { d = fd; n = u.lastPathComponent }
+            }
+            if ImageSniff.isWebM(d) {           // a WebM that arrived as plain data
+                let u = MediaConvert.tmpDir.appendingPathComponent(UUID().uuidString + ".webm"); try? d.write(to: u)
+                return .video(u, n, webm: true)
+            }
+            return .data(d, n)
+        case nil:
+            return .failed("Nothing here Sticker Vault can import.")
+        }
+    }
+
+    // NSItemProvider → async helpers
+    private func loadData(_ p: NSItemProvider, _ t: String) async -> Data? {
+        await withCheckedContinuation { c in _ = p.loadDataRepresentation(forTypeIdentifier: t) { d, _ in c.resume(returning: d) } }
+    }
+    /// Provider files only live during the callback: copy into our temp folder.
+    private func loadFile(_ p: NSItemProvider, _ t: String) async -> URL? {
+        await withCheckedContinuation { c in
+            _ = p.loadFileRepresentation(forTypeIdentifier: t) { u, _ in
+                guard let u else { c.resume(returning: nil); return }
+                let dest = MediaConvert.tmpDir.appendingPathComponent(UUID().uuidString + "-" + u.lastPathComponent)
+                do { try FileManager.default.copyItem(at: u, to: dest); c.resume(returning: dest) } catch { c.resume(returning: nil) }
             }
         }
-        group.notify(queue: .main) { [weak self] in
-            guard let self = self else { return }
-            self.payload = got
-            self.status.text = got.isEmpty ? "Nothing here Sticker Vault can import." : "\(got.count) item\(got.count == 1 ? "" : "s") · choose a folder"
-            self.addButton.isEnabled = !got.isEmpty
-            for (d, _) in got.prefix(4) {
-                let iv = UIImageView(); iv.contentMode = .scaleAspectFit; iv.backgroundColor = SVColor.surface2; iv.layer.cornerRadius = 14; iv.clipsToBounds = true
+    }
+    private func loadObject<T: NSItemProviderReading>(_ p: NSItemProvider, _ cls: T.Type) async -> T? {
+        await withCheckedContinuation { c in _ = p.loadObject(ofClass: cls) { o, _ in c.resume(returning: o as? T) } }
+    }
+
+    private var liveAnimated = true
+    private func loaded(_ got: [Item]) {
+        payload = got
+        let usable = got.filter { if case .failed = $0 { return false }; return true }.count
+        let firstWhy = got.compactMap { if case .failed(let w) = $0 { return w }; return nil }.first
+        status.numberOfLines = 3; status.textAlignment = .center
+        status.text = usable == 0 ? (firstWhy ?? "Nothing here Sticker Vault can import.")
+            : "\(usable) item\(usable == 1 ? "" : "s") · choose a folder" + (usable < got.count ? " · \(got.count - usable) can't be imported" : "")
+        addButton.isEnabled = usable > 0
+        // Live Photos: animated (motion) or still.
+        if got.contains(where: { if case .live(_, let v, _) = $0 { return v != nil }; return false }) {
+            let seg = UISegmentedControl(items: ["Live Photos animated", "Still"]); seg.selectedSegmentIndex = 0
+            seg.addAction(UIAction { [weak self] a in self?.liveAnimated = (a.sender as? UISegmentedControl)?.selectedSegmentIndex == 0 }, for: .valueChanged)
+            let wrap = UIView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 48))
+            seg.frame = wrap.bounds.insetBy(dx: 20, dy: 8); seg.autoresizingMask = [.flexibleWidth]
+            wrap.addSubview(seg); table.tableHeaderView = wrap
+        }
+        for item in got.prefix(4) {
+            let iv = UIImageView(); iv.contentMode = .scaleAspectFit; iv.backgroundColor = SVColor.surface2; iv.layer.cornerRadius = 14; iv.clipsToBounds = true
+            switch item {
+            case .data(let d, _):
                 if SVSettings.animatePreviews, let src = ImageKit.source(d), CGImageSourceGetCount(src) > 1, d.count < 8 << 20,
                    let anim = ImageKit.animatedImage(src, maxPixel: 176, maxFrames: 24) { iv.image = anim; iv.startAnimating() }   // ≤ 24 frames × 176² px ≈ 3 MB per preview
                 else if let src = ImageKit.source(d), let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 240] as [CFString: Any] as CFDictionary) { iv.image = UIImage(cgImage: cg) }
                 else { iv.image = UIImage(systemName: "doc.zipper"); iv.tintColor = SVColor.brand }
-                iv.widthAnchor.constraint(equalToConstant: 88).isActive = true; iv.heightAnchor.constraint(equalToConstant: 88).isActive = true
-                self.preview.addArrangedSubview(iv)
+            case .video(let u, _, _):
+                iv.image = MediaConvert.thumbnail(video: u) ?? UIImage(systemName: "film"); iv.tintColor = SVColor.brand
+            case .live(let still, let v, _):
+                if let d = still, let src = ImageKit.source(d), let cg = ImageKit.downsampled(src, 0, maxPixel: 240) { iv.image = UIImage(cgImage: cg) }
+                else if let v { iv.image = MediaConvert.thumbnail(video: v) }
+            case .failed:
+                iv.image = UIImage(systemName: "exclamationmark.triangle"); iv.tintColor = SVColor.textSecondary
             }
-            if !AppGroup.isShared { self.status.text = "App Group missing — reinstall with SideStore/iloader so the keyboard can see imports." }
+            iv.widthAnchor.constraint(equalToConstant: 88).isActive = true; iv.heightAnchor.constraint(equalToConstant: 88).isActive = true
+            preview.addArrangedSubview(iv)
         }
+        if !AppGroup.isShared { status.text = "App Group missing — reinstall with SideStore/iloader so the keyboard can see imports." }
     }
 
     private func save() {
         addButton.isEnabled = false; status.text = "Importing…"
         var folderId: String?
         if case .some(let f) = selected { folderId = f }
-        let items = payload
-        DispatchQueue.global(qos: .userInitiated).async {
+        let items = payload, animatedLive = liveAnimated
+        Task.detached(priority: .userInitiated) { [store] in
             var a = 0, d = 0, f = 0
-            for (data, name) in items {
-                if data.prefix(2) == Data([0x50, 0x4B]) { let r = self.store.importPack(data, name: name ?? "Pack"); a += r.added; d += r.dup; f += r.failed; continue }
-                switch self.store.importData(data, name: name, folderId: folderId) { case .added: a += 1; case .duplicate: d += 1; case .failed: f += 1 }
+            var why: String?
+            func put(_ data: Data, _ name: String?) {
+                if data.prefix(2) == Data([0x50, 0x4B]) { let r = store.importPack(data, name: name ?? "Pack"); a += r.added; d += r.dup; f += r.failed; return }
+                switch store.importData(data, name: name, folderId: folderId) { case .added: a += 1; case .duplicate: d += 1; case .failed(let w): f += 1; why = why ?? w }
             }
-            DispatchQueue.main.async {
-                self.status.text = "\(a) added" + (d > 0 ? " · \(d) already in vault" : "") + (f > 0 ? " · \(f) not supported" : "")
-                UINotificationFeedbackGenerator().notificationOccurred(a > 0 ? .success : .warning)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self.extensionContext?.completeRequest(returningItems: nil) }
+            let videos = items.filter { switch $0 { case .video: return true; case .live(_, let v, _): return animatedLive && v != nil; default: return false } }.count
+            var vi = 0
+            for item in items {
+                switch item {
+                case .data(let data, let name): put(data, name)
+                case .video(let u, let name, let webm):
+                    vi += 1
+                    let n = vi
+                    await MainActor.run { self.status.text = "Making an animated sticker \(n) of \(videos)…" }
+                    switch await MediaConvert.gif(fromVideo: u, isWebM: webm) {
+                    case .success(let g): put(g, ((name ?? "video") as NSString).deletingPathExtension + ".gif")
+                    case .failure(.undecodable(let w)): f += 1; why = why ?? w
+                    case .failure: f += 1; why = why ?? "That video is too detailed to fit a sticker."
+                    }
+                    try? FileManager.default.removeItem(at: u)
+                case .live(let still, let v, let name):
+                    if animatedLive, let v {
+                        vi += 1
+                        let n = vi
+                        await MainActor.run { self.status.text = "Making an animated sticker \(n) of \(videos)…" }
+                        if case .success(let g) = await MediaConvert.gif(fromVideo: v) { put(g, ((name ?? "live") as NSString).deletingPathExtension + ".gif") }
+                        else if let s = still { put(s, name) } else { f += 1 }
+                    } else if let s = still { put(s, name) } else { f += 1 }
+                    if let v { try? FileManager.default.removeItem(at: v) }
+                case .failed(let w): f += 1; why = why ?? w
+                }
+            }
+            let (added, dup, failed, reason) = (a, d, f, why)
+            await MainActor.run {
+                self.status.text = "\(added) added" + (dup > 0 ? " · \(dup) already in vault" : "") + (failed > 0 ? " · \(failed) not imported" : "") + (failed > 0 && reason != nil ? "\n" + reason! : "")
+                UINotificationFeedbackGenerator().notificationOccurred(added > 0 ? .success : .warning)
+                DispatchQueue.main.asyncAfter(deadline: .now() + (failed > 0 ? 2.2 : 0.8)) { self.extensionContext?.completeRequest(returningItems: nil) }
             }
         }
     }

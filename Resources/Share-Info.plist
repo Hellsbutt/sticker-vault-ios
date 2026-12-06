@@ -21,11 +21,12 @@
 		<key>NSExtensionAttributes</key>
 		<dict>
 			<key>NSExtensionActivationRule</key>
-			<string>SUBQUERY (extensionItems, $extensionItem, SUBQUERY ($extensionItem.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "org.webmproject.webp" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.compuserve.gif").@count &gt;= 1).@count &gt;= 1</string>
+			<string>SUBQUERY (extensionItems, $extensionItem, SUBQUERY ($extensionItem.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.zip-archive" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "org.webmproject.webp" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.compuserve.gif" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.movie" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "org.webmproject.webm" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.live-photo" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url").@count &gt;= 1).@count &gt;= 1</string>
 		</dict>
 		<key>NSExtensionPointIdentifier</key><string>com.apple.share-services</string>
 		<key>NSExtensionPrincipalClass</key><string>ShareViewController</string>
 	</dict>
+	<key>NSPhotoLibraryUsageDescription</key><string>Sticker Vault reads the motion of a shared Live Photo to make an animated sticker.</string>
 	<key>ALTAppGroups</key><array><string>group.com.bright.stickervault</string></array>
 </dict>
 </plist>

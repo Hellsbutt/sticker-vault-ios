@@ -1,7 +1,7 @@
 import UIKit
 
 /// Sticker cell for the keyboard: static thumbnail (memory-light), burgundy halo (with a lighter inner highlight) for hold-to-send.
-final class StickerKeyCell: UICollectionViewCell {
+final class StickerKeyCell: UICollectionViewCell, AnimTarget {
     static let id = "s"
     let imageView = UIImageView()
     let star = UIImageView(image: UIImage(systemName: "star.fill"))
@@ -59,6 +59,7 @@ final class StickerKeyCell: UICollectionViewCell {
     /// On screen inside a visible collection view (not scrolled off, not hidden by a panel switch).
     var isShownOnScreen: Bool { window != nil && superview?.isHidden == false && superview?.window != nil && bounds.width > 0 }
 
+    var animPixels: Int { max(32, min(256, Int((bounds.width - 10) * UIScreen.main.scale))) }
     /// Animation frame from KeyAnimator (already downsampled to the cell).
     func show(frame cg: CGImage) { playing = true; imageView.image = UIImage(cgImage: cg, scale: UIScreen.main.scale, orientation: .up) }
     func showStill() { if playing { playing = false; imageView.image = staticImage } }
@@ -90,6 +91,23 @@ final class StickerKeyCell: UICollectionViewCell {
         halo.strokeEnd = p ?? 0
         haloHi.strokeEnd = p ?? 0
         CATransaction.commit()
+    }
+
+    /// Animated ring change (double-tap half ring, unwinding back to empty).
+    func animateHalo(to p: CGFloat, duration: CFTimeInterval) {
+        for l in [halo, haloHi] {
+            let from = l.presentation()?.strokeEnd ?? l.strokeEnd
+            let a = CABasicAnimation(keyPath: "strokeEnd"); a.fromValue = from; a.toValue = p; a.duration = duration
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            CATransaction.begin(); CATransaction.setDisableActions(true); l.strokeEnd = p; CATransaction.commit()
+            l.add(a, forKey: "ring")
+        }
+    }
+    /// Head of the ring in cell coordinates (sparks sit here).
+    func ringPoint(_ p: CGFloat) -> CGPoint {
+        let r = bounds.insetBy(dx: 1.5, dy: 1.5)
+        let q = SelectionRing.point(at: Double(p), width: Double(r.width), height: Double(r.height), radius: 12)
+        return CGPoint(x: r.minX + q.x, y: r.minY + q.y)
     }
 
     func pressed(_ on: Bool) {

@@ -21,6 +21,8 @@ struct SettingsScreen: View {
     @State private var animPrev = SVSettings.animatePreviews
     @State private var autoTagNew = SVSettings.autoTagNew
     @State private var emotion = SVSettings.emotionTags
+    @State private var clipTimer = SVSettings.clipTimer
+    @State private var detailed = SVSettings.detailedTags
     @ObservedObject private var center = BackupCenter.shared
     @State private var online = SVSettings.onlineTags
     @State private var wifiOnly = SVSettings.wifiOnly
@@ -40,10 +42,12 @@ struct SettingsScreen: View {
                 Section {
                     Picker("Gesture", selection: $sendMode) { ForEach(SendMode.allCases, id: \.self) { Text($0.title).tag($0) } }
                         .onChange(of: sendMode) { SVSettings.sendMode = $0 }
+                    Picker("Clipboard timer", selection: $clipTimer) { ForEach(ClipTimer.allCases, id: \.self) { Text($0.title).tag($0) } }
+                        .onChange(of: clipTimer) { SVSettings.clipTimer = $0 }
                     Toggle("Animate previews", isOn: $animPrev).onChange(of: animPrev) { SVSettings.animatePreviews = $0 }
                     Toggle("Animated stickers paste as GIF", isOn: $animGIF).onChange(of: animGIF) { SVSettings.animatedAsGIF = $0 }
                     Toggle("Haptics", isOn: $haptics).onChange(of: haptics) { SVSettings.haptics = $0 }
-                } header: { Text("Sending") } footer: { Text("Hold: burgundy ring and a tap at 1 s, copied at 1.5 s. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
+                } header: { Text("Sending") } footer: { Text("Hold: the ring draws as you hold and copies at 1.5 s. Double tap: first tap draws half the ring, second tap copies. The copied sticker zooms up; its ring and the corner counter run down the clipboard timer, then the clipboard is cleared (only if it still holds that sticker). Tap the zoom to close it early. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }
                 Section {
                     Button { BackupCenter.shared.autoTag(all: true) } label: {
                         row("sparkles", "Auto-tag all untagged", model.untaggedCount > 0 ? "\(model.untaggedCount) waiting" : "All done")
@@ -52,8 +56,11 @@ struct SettingsScreen: View {
                         .disabled(center.isTagging || center.running != nil)
                     Toggle("Auto-tag new imports", isOn: $autoTagNew).onChange(of: autoTagNew) { SVSettings.autoTagNew = $0 }
                     Toggle("Emotion tags (Apple Intelligence)", isOn: $emotion).onChange(of: emotion) { SVSettings.emotionTags = $0 }
+                    if DetailedTagger.isBundled {
+                        Toggle("Detailed tags (explicit & style)", isOn: $detailed).onChange(of: detailed) { SVSettings.detailedTags = $0 }
+                    }
                 } header: { Text("Offline tags") } footer: {
-                    Text("Tags come from the picture, words on it, faces and animals, using the iPhone's own Vision engine. Nothing leaves the phone. It runs several stickers at a time, backs off when the phone gets warm, and keeps what's finished if you cancel. Your own tags and removed tags are never changed. " + (EmotionLM.unavailableReason.map { "Emotion tags are off here: \($0)" } ?? "Apple Intelligence adds up to 6 emotion/meme tags like laughing or sarcastic (up to 8 minutes per run; run again to continue)."))
+                    Text("Tags come from the picture, words on it, faces and animals, using the iPhone's own Vision engine. Nothing leaves the phone. " + (DetailedTagger.isBundled ? "Detailed tags add a rating (safe, suggestive or explicit) plus acts, outfits, poses and art style from two on-device taggers (JoyTag and WD v3); tags that suggest a minor are never added, and such stickers get no detailed tags at all. The first run prepares the models once (about a minute). " : "") + "It runs several stickers at a time, backs off when the phone gets warm, and keeps what's finished if you cancel. Your own tags and removed tags are never changed. " + (EmotionLM.unavailableReason.map { "Emotion tags are off here: \($0)" } ?? "Apple Intelligence adds up to 6 emotion/meme tags like laughing or sarcastic (up to 8 minutes per run; run again to continue)."))
                 }
                 Section {
                     Toggle("Autocorrect", isOn: $autocorrect).onChange(of: autocorrect) { SVSettings.autocorrect = $0 }

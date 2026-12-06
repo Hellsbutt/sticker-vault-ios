@@ -6,7 +6,7 @@ H="${SV_HOST_SWIFT:-$TOP/theos/swift63/usr}"
 OUT="$TOP/work/tests"; mkdir -p "$OUT"
 "$H/bin/swiftc" -O -swift-version 5 \
   "$SRC/Shared/SendGesture.swift" "$SRC/Shared/TagText.swift" "$SRC/Shared/Zip.swift" "$SRC/Shared/Models.swift" \
-  "$SRC/Shared/VaultMerge.swift" "$SRC/Shared/BackupScope.swift" "$SRC/Shared/BackupRestore.swift" "$SRC/Shared/AnimPlan.swift" "$SRC/Shared/TagMap.swift" "$SRC/Shared/ThemeMath.swift" "$SRC/Shared/Credits.swift" "$HERE/main.swift" -o "$OUT/svtests"
+  "$SRC/Shared/VaultMerge.swift" "$SRC/Shared/BackupScope.swift" "$SRC/Shared/BackupRestore.swift" "$SRC/Shared/AnimPlan.swift" "$SRC/Shared/TagMap.swift" "$SRC/Shared/ThemeMath.swift" "$SRC/Shared/Credits.swift" "$SRC/Shared/RingLogic.swift" "$SRC/Shared/DetailedTags.swift" "$SRC/Shared/ShareIntake.swift" "$HERE/main.swift" -o "$OUT/svtests"
 "$OUT/svtests" "$HERE/fixtures" "$OUT"
 # Android interop: java.util.zip (what Android 3.2.1 uses) reads the iOS zips, ZIP64 ones included.
 J="${SV_JDK:-$HOME/android/jdk-17.0.21.1+2}/bin"

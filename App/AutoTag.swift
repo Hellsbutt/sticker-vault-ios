@@ -63,7 +63,8 @@ enum AutoTagEngine {
     /// One sticker, now (detail sheet / long-press). Returns the final auto tags.
     static func tagOne(_ s: Sticker, refine: Bool) async -> (tags: [String], emotion: [String]) {
         let url = VaultStore.shared.fileURL(s)
-        let base = await Task.detached(priority: .userInitiated) { OfflineTagger.tags(for: url) }.value
+        let vision = await Task.detached(priority: .userInitiated) { OfflineTagger.tags(for: url) }.value
+        let base = vision + (await DetailedTagger.shared.tags(for: url, vision: vision))
         VaultStore.shared.applyAutoTags([s.id: base])
         var emo: [String] = []
         if refine, let e = await EmotionLM.tags(from: base) { emo = e; VaultStore.shared.applyAutoTags([s.id: e], additive: true) }
@@ -93,7 +94,11 @@ enum AutoTagEngine {
                 while !exhausted, running < lim, !flag.isSet {
                     guard let s = it.next() else { exhausted = true; break }
                     let url = store.fileURL(s), id = s.id
-                    g.addTask(priority: .utility) { (id, OfflineTagger.tags(for: url)) }
+                    g.addTask(priority: .utility) {
+                        // Vision runs concurrently; the detailed models are serialised inside their actor.
+                        let vision = OfflineTagger.tags(for: url)
+                        return (id, vision + (await DetailedTagger.shared.tags(for: url, vision: vision)))
+                    }
                     running += 1
                 }
                 if running == 0 {
@@ -110,6 +115,7 @@ enum AutoTagEngine {
             for await r in g { buffer[r.0] = r.1; done += 1 }          // finish what already started
             flush()
         }
+        await DetailedTagger.shared.unload()                          // give the ~270 MB of model memory back
         sum.tagged = done
         if flag.isSet { sum.cancelled = true; sum.elapsed = Date().timeIntervalSince(t0); return sum }
 
