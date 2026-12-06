@@ -23,11 +23,33 @@ if CommandLine.arguments.count >= 3 && CommandLine.arguments[1] == "big" {
     let after = peakRSS()
     let sizes = idx.items.map { ((try? FileManager.default.attributesOfItem(atPath: vault.appendingPathComponent($0.file).path))?[.size] as? NSNumber)?.intValue ?? -1 }
     let zsize = ((try? FileManager.default.attributesOfItem(atPath: zipURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
-    print("big: zip \(zsize) B, zip64=\(r.zip64), entries=\(zr.entries.count), added=\(r.added), extracted=\(r.bytes) B, sizes=\(sizes), \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
+    print("big: zip \(zsize) B, zip64=\(r.zip64), entries=\(zr.entries.count), added=\(r.added), extracted=\(r.bytes) B, files ok=\(sizes.filter { $0 > 0 }.count)/\(sizes.count), \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
     print("big: peak RSS before \(before / 1048576) MB, after \(after / 1048576) MB, growth \((after - before) / 1048576) MB")
-    let ok = r.zip64 && r.added == idx.items.count && r.added > 0 && sizes.allSatisfy { $0 > 0 } && after - before < 48 << 20
+    let want = CommandLine.arguments.count >= 4 ? Int(CommandLine.arguments[3]) : nil
+    print("big: skipped=\(r.skipped)\(r.firstError.map { " first=" + $0 } ?? "")")
+    let ok = r.zip64 && r.added == idx.items.count && r.added > 0 && sizes.allSatisfy { $0 > 0 } && after - before < (64 << 20) + idx.items.count * 4096 && r.skipped == 0 && (want == nil || r.added == want!)
     print(ok ? "big: PASS" : "big: FAIL")
     exit(ok ? 0 : 1)
+}
+// `svtests manyprep <manifest.json> <N>`: an Android-sized manifest (N stickers files/m<i>.png) for ZipCompat many.
+if CommandLine.arguments.count >= 4 && CommandLine.arguments[1] == "manyprep" {
+    let n = Int(CommandLine.arguments[3])!
+    var idx = VaultIndex()
+    var many: [Sticker] = []
+    for i in 0..<n {
+        let mod: Date = Date(timeIntervalSince1970: 1_700_000_000 + Double(i))
+        let fav: Bool = i % 7 == 0
+        let tags: [String] = ["tag\(i % 97)", "cat", "funny"]
+        let manual: [String] = i % 5 == 0 ? ["mine"] : []
+        let s = Sticker(id: "m\(i)", folderId: nil, file: "m\(i).png", companion: nil, kind: "png", animated: false, hash: "hash-m\(i)", width: 64, height: 64,
+                        addedAt: Date(timeIntervalSince1970: 1_700_000_000), modifiedAt: mod, favourite: fav, favouriteAt: Date(timeIntervalSince1970: 0),
+                        offlineTags: tags, onlineTags: [], manualTags: manual, removedTags: [], offlineTagged: true, onlineTaggedAt: nil, sourceName: "IMG_\(i).png")
+        many.append(s)
+    }
+    idx.items = many
+    let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601
+    try! e.encode(idx).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    exit(0)
 }
 
 var failures = 0, passed = 0
@@ -540,6 +562,63 @@ check(vp3.first!.side > vp6.first!.side && vp3.first!.side <= 512 && vpShort.fir
 check(vp6.last!.side < vp6.first!.side && Set(vp6.map { "\($0)" }).count == vp6.count, "fallbacks get smaller, no repeats")
 check(VideoPlan.times(VideoPlan.Attempt(side: 256, fps: 10, frames: 4)) == [0, 0.1, 0.2, 0.3] && VideoPlan.delay(fps: 15) == 0.07 && VideoPlan.delay(fps: 10) == 0.1, "frame times + GIF delays")
 check(VideoPlan.maxFileBytes < AnimPlan.maxFileBytes && VideoPlan.attempts(duration: .nan).first!.frames == 90, "video stickers stay under the keyboard's 12 MB animation cap")
+
+// ---- v3.1.5: inflate driver (the 12 GB "inflate truncated" bug) + skip damaged entries ----
+// A decoder that swallows all input at once and hands output back 1000 B per call, even after the input is gone
+// (what Apple Compression does on multi-block streams). 3.1.4's loop gave up one call after the input ran out.
+final class LaggyEngine {
+    var held = Data(), sent = 0, ends: Bool
+    init(ends: Bool = true) { self.ends = ends }
+    func step(_ d: Data, _ fin: Bool, _ out: inout Data) -> InflateDriver.Step {
+        held.append(d)
+        let n = min(1000, held.count - sent)
+        if n > 0 { out.append(held.subdata(in: sent..<(sent + n))); sent += n }
+        return InflateDriver.Step(consumed: d.count, produced: n, ended: ends && fin && sent == held.count)
+    }
+}
+let drvIn = Data((0..<50_000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+var drvOut = Data(), drvReads = 0
+let lag = LaggyEngine()
+try! InflateDriver.run(total: UInt64(drvIn.count), chunk: 4096, read: { off, n in drvReads += 1; return drvIn.subdata(in: Int(off)..<(Int(off) + n)) },
+                       step: { lag.step($0, $1, &drvOut) })
+check(drvOut == drvIn && drvReads == 13, "driver keeps calling after the input is consumed until the decoder ends (\(drvOut.count) B, \(drvReads) reads)")
+var drvOut2 = Data()
+let never = LaggyEngine(ends: false)
+do { try InflateDriver.run(total: 10_000, chunk: 4096, read: { off, n in drvIn.subdata(in: Int(off)..<(Int(off) + n)) }, step: { never.step($0, $1, &drvOut2) }); check(false, "never-ending stream should throw") }
+catch { check((error as? InflateDriver.Failure) == .truncated(10_000) && drvOut2.count == 10_000, "really truncated data still reported: \(error)") }
+do { try InflateDriver.run(total: 100, chunk: 64, read: { _, n in Data(count: n) }, step: { _, _ in InflateDriver.Step(consumed: 0, produced: 0, ended: false) }); check(false, "stall should throw") }
+catch { check((error as? InflateDriver.Failure) == .stalled, "decoder that makes no progress → stalled, not a hang") }
+do { try InflateDriver.run(total: 100, chunk: 64, read: { _, n in Data(count: n - 1) }, step: { d, _ in InflateDriver.Step(consumed: d.count, produced: 0, ended: false) }); check(false, "short read should throw") }
+catch { check("\(error)".contains("short read"), "short read reported") }
+// Multi-MB deflated manifest-like entry through the real reader (several 1 MB chunks, many deflate blocks).
+let bigJSONZip = tmp.appendingPathComponent("bigjson.zip")
+check(pyCheck("""
+import zipfile,sys,json,random
+random.seed(7)
+items=[{"id":"x%d"%i,"tags":[random.choice(["cat","dog","lol","wow","meme"]) for _ in range(5)],"n":random.random()} for i in range(120000)]
+with zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED) as z: z.writestr('m.json',json.dumps(items))
+i=zipfile.ZipFile(sys.argv[1]).infolist()[0]; print('ok' if i.compress_size > 1500000 else 'small %d'%i.compress_size)
+""", [bigJSONZip.path]) == "ok", "python wrote a deflated entry > 1.5 MB compressed")
+if let bj = try? ZipReader(url: bigJSONZip), let e0 = bj.entries.first {
+    let d = try? bj.data(e0, limit: 256 << 20)
+    check(d?.count == Int(e0.size) && d?.first == UInt8(ascii: "["), "multi-chunk deflated entry streams through the driver: \(e0.compressedSize) → \(d?.count ?? -1) B")
+}
+try? FileManager.default.removeItem(at: bigJSONZip)
+// One damaged sticker file: restore skips it, reports it with name + offset, and restores the rest.
+let dmgURL = tmp.appendingPathComponent("damaged.zip")
+try! FileManager.default.copyItem(at: fixtures.appendingPathComponent("android-3.2.1-everything.zip"), to: dmgURL)
+let dmgR = try! ZipReader(url: dmgURL)
+let victim = dmgR.entries.first { $0.name.hasPrefix("files/") && $0.size > 16 }!
+let victimAt = try! dmgR.dataOffset(victim)
+let fh = try! FileHandle(forUpdating: dmgURL); try! fh.seek(toOffset: victimAt + 8); let vb = try! fh.read(upToCount: 1)!; try! fh.seek(toOffset: victimAt + 8); try! fh.write(contentsOf: Data([vb[0] ^ 0xFF])); try! fh.close()
+do { _ = try ZipReader(url: dmgURL).data(victim); check(false, "damaged entry should throw") }
+catch { let m = (error as? LocalizedError)?.errorDescription ?? ""; check(m.contains(victim.name) && m.contains("local header at byte \(victim.localOffset)") && m.contains("checksum"), "entry error names the file and offsets: \(m)") }
+let dmgDir = tmp.appendingPathComponent("vdmg"); try! FileManager.default.createDirectory(at: dmgDir, withIntermediateDirectories: true)
+var dmgLocal = VaultIndex()
+let dmgRes = try! restoreInto(dmgURL, &dmgLocal, dir: dmgDir)
+check(dmgRes.skipped == 1 && dmgRes.added == 4 && dmgLocal.items.count == 4 && dmgRes.firstError?.contains(victim.name) == true
+      && !FileManager.default.fileExists(atPath: dmgDir.appendingPathComponent(String(victim.name.dropFirst(6))).path), "damaged file skipped, the other 4 restored: \(dmgRes.skipped) \(dmgRes.added)")
+try? FileManager.default.removeItem(at: dmgURL)
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

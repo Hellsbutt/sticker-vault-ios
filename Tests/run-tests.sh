@@ -19,6 +19,15 @@ if [ -x "$J/javac" ]; then
   if [ "${SV_BIG:-0}" = 1 ]; then
     B="$TOP/work/big-android.zip"
     "$J/java" -cp "$JC" ZipCompat make "$HERE/fixtures/android-3.2.1-everything.zip" "$B" 4200 256
-    "$OUT/svtests" big "$B"; rc=$?; rm -f "$B"; [ $rc = 0 ] || exit $rc
+    set +e; "$OUT/svtests" big "$B"; rc=$?; set -e; rm -f "$B"; [ $rc = 0 ] || exit $rc
+  fi
+  # SV_MANY=1: the 12 GB-export shape: 70,000 stickers (> 65,535 entries), multi-MB deflated manifest with a data
+  # descriptor, 4.3 GB pad so the stickers sit past 4 GB, every 500th sticker deflated. Generated, restored, deleted.
+  if [ "${SV_MANY:-0}" = 1 ]; then
+    M="$TOP/work/many-manifest.json"; B="$TOP/work/many-android.zip"
+    "$OUT/svtests" manyprep "$M" 70000
+    "$J/java" -cp "$JC" ZipCompat many "$M" "$B" 70000 4400 4
+    "$J/java" -cp "$JC" ZipCompat read "$B" >/dev/null || { echo "FAIL java reads many"; rm -f "$B" "$M"; exit 1; }
+    set +e; "$OUT/svtests" big "$B" 70000; rc=$?; set -e; rm -f "$B" "$M"; [ $rc = 0 ] || exit $rc
   fi
 fi

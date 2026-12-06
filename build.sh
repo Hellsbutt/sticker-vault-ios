@@ -6,8 +6,8 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
-VERSION="${VERSION:-3.1.4}"
-BUILDNUM="${BUILDNUM:-6}"
+VERSION="${VERSION:-3.1.5}"
+BUILDNUM="${BUILDNUM:-7}"
 # Detailed-tagger Core ML packages (too big for git; regenerate with models/convert.py, see models/README.md).
 MODELS="${SV_MODELS:-$TOP/models-src}"
 L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
@@ -42,6 +42,17 @@ sub "$HERE/Resources/Keyboard-Info.plist" "$KB/Info.plist"
 sub "$HERE/Resources/Share-Info.plist" "$SH/Info.plist"
 cp "$HERE"/Resources/icons/AppIcon[67]*.png "$APP/"
 cp "$HERE/Resources/tagger/JoyTag-tags.txt" "$HERE/Resources/tagger/WDTagger-tags.csv" "$APP/"
+# Missing locally (fresh box/clone)? Fetch them from the GitHub release "models-v1" (zipped .mlpackage + sha256).
+MODELS_RELEASE="${SV_MODELS_RELEASE:-models-v1}"; MODELS_REPO="${SV_MODELS_REPO:-Hellsbutt/sticker-vault-ios}"
+for m in JoyTag WDTagger; do
+  if [ ! -d "$MODELS/$m.mlpackage" ] && command -v gh >/dev/null; then
+    echo "Fetching $m.mlpackage from $MODELS_REPO release $MODELS_RELEASE"
+    mkdir -p "$MODELS"
+    gh release download "$MODELS_RELEASE" -R "$MODELS_REPO" -p "$m.mlpackage.zip" -p "models.sha256" -D "$MODELS" --clobber \
+      && (cd "$MODELS" && grep " $m.mlpackage.zip\$" models.sha256 | sha256sum -c - && python3 -m zipfile -e "$m.mlpackage.zip" . && rm -f "$m.mlpackage.zip") \
+      || echo "WARNING: couldn't fetch $m.mlpackage"
+  fi
+done
 for m in JoyTag WDTagger; do
   if [ -d "$MODELS/$m.mlpackage" ]; then cp -R "$MODELS/$m.mlpackage" "$APP/"; else echo "WARNING: $m.mlpackage missing: detailed tags will be hidden"; fi
 done

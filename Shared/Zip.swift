@@ -9,12 +9,16 @@ public enum Zip {
     public struct Entry { public let name: String; public let data: Data }
     public enum ZipError: Error, LocalizedError {
         case badArchive, unsupported(UInt16), corrupt(String), tooBig(String)
+        /// One entry is unreadable: which one and where, so reports are actionable.
+        case entry(name: String, offset: UInt64, compressed: UInt64, size: UInt64, why: String)
         public var errorDescription: String? {
             switch self {
             case .badArchive: return "That file isn't a zip (no end record). If it's still copying, wait until it finishes."
             case .unsupported(let m): return "The zip uses compression method \(m), which isn't supported."
             case .corrupt(let w): return "The zip is damaged or incomplete (\(w))."
             case .tooBig(let n): return "\(n) is too big to read into memory."
+            case .entry(let n, let off, let c, let u, let why):
+                return "\(n) can't be read (\(why); local header at byte \(off), \(c) B compressed, \(u) B)."
             }
         }
     }
@@ -211,12 +215,18 @@ public final class ZipReader {
         entries = out
     }
 
-    /// Where the entry's bytes start (after its local header).
+    func fail(_ e: Entry, _ why: String) -> Zip.ZipError {
+        .entry(name: e.name, offset: e.localOffset, compressed: e.compressedSize, size: e.size, why: why)
+    }
+
+    /// Where the entry's bytes start (after its local header). Sizes always come from the central directory (the local
+    /// header may hold zeros + a data descriptor, or 0xFFFFFFFF + a ZIP64 extra of a different length).
     public func dataOffset(_ e: Entry) throws -> UInt64 {
+        guard e.localOffset + 30 <= source.size else { throw fail(e, "local header past the end of the file (\(source.size) B)") }
         let h = try bytes(e.localOffset, 30)
-        guard Self.u32(h, 0) == 0x04034b50 else { throw Zip.ZipError.corrupt("local header of \(e.name)") }
+        guard Self.u32(h, 0) == 0x04034b50 else { throw fail(e, "no local header signature") }
         let start = e.localOffset + 30 + Self.u16(h, 26) + Self.u16(h, 28)
-        guard start + e.compressedSize <= source.size else { throw Zip.ZipError.corrupt("size of \(e.name)") }
+        guard start + e.compressedSize <= source.size else { throw fail(e, "data runs past the end of the file (\(source.size) B)") }
         return start
     }
 
@@ -233,61 +243,35 @@ public final class ZipReader {
                 try Zip.pool {
                     let n = Int(min(left, UInt64(Self.chunk)))
                     let d = try source.read(at: pos, count: n)
-                    guard d.count == n else { throw Zip.ZipError.corrupt("short read in \(e.name)") }
+                    guard d.count == n else { throw fail(e, "short read: \(d.count) of \(n) B at byte \(pos)") }
                     try emit(d)
                     pos += UInt64(n); left -= UInt64(n)
                 }
                 if !progress(e.compressedSize - left) { throw Cancelled() }
             }
         case 8:
-            #if canImport(Compression)
-            try inflateStream(from: pos, count: e.compressedSize, emit: emit, progress: progress)
-            #else
-            // Linux test host: no streaming inflater; deflated entries are only small JSON there.
-            guard e.compressedSize <= 256 << 20 else { throw Zip.ZipError.tooBig(e.name) }
-            let raw = try source.read(at: pos, count: Int(e.compressedSize))
-            try emit(try Inflate.raw(raw))
-            #endif
+            do { try inflateStream(from: pos, count: e.compressedSize, emit: emit, progress: progress) }
+            catch let InflateDriver.Failure.truncated(consumed) { throw fail(e, "inflate truncated: deflate stream didn't end after all \(consumed) compressed bytes, \(produced) B out") }
+            catch InflateDriver.Failure.stalled { throw fail(e, "inflate stalled after \(produced) B out") }
+            catch let Zip.ZipError.corrupt(w) { throw fail(e, w + " after \(produced) B out") }
         default: throw Zip.ZipError.unsupported(e.method)
         }
-        guard produced == e.size else { throw Zip.ZipError.corrupt("length of \(e.name)") }
-        guard crc == e.crc else { throw Zip.ZipError.corrupt("checksum of \(e.name)") }
+        guard produced == e.size else { throw fail(e, "got \(produced) B, expected \(e.size)") }
+        guard crc == e.crc else { throw fail(e, String(format: "checksum %08x, expected %08x", crc, e.crc)) }
     }
 
-    #if canImport(Compression)
+    /// Inflates `count` compressed bytes from `start` through a step-wise engine (Apple Compression on iOS, a pure-Swift
+    /// engine on Linux) with the same driver, so the Linux tests exercise the loop the iPhone runs.
     private func inflateStream(from start: UInt64, count: UInt64, emit: (Data) throws -> Void, progress: (UInt64) -> Bool) throws {
-        let outCap = 256 * 1024
-        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: outCap)
-        defer { dst.deallocate() }
-        var s = compression_stream(dst_ptr: dst, dst_size: outCap, src_ptr: UnsafePointer(dst), src_size: 0, state: nil)
-        guard compression_stream_init(&s, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { throw Zip.ZipError.corrupt("inflate init") }
-        defer { compression_stream_destroy(&s) }
-        var pos = start, left = count, done = false
-        while !done {
-            try Zip.pool {
-                let n = Int(min(left, UInt64(Self.chunk)))
-                let src = n > 0 ? try source.read(at: pos, count: n) : Data()
-                guard src.count == n else { throw Zip.ZipError.corrupt("short read") }
-                pos += UInt64(n); left -= UInt64(n)
-                let flags = left == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
-                try src.withUnsafeBytes { (sp: UnsafeRawBufferPointer) in
-                    let base = sp.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(dst)
-                    s.src_ptr = base; s.src_size = n
-                    repeat {
-                        s.dst_ptr = dst; s.dst_size = outCap
-                        let st = compression_stream_process(&s, flags)
-                        guard st != COMPRESSION_STATUS_ERROR else { throw Zip.ZipError.corrupt("inflate") }
-                        let got = outCap - s.dst_size
-                        if got > 0 { try emit(Data(bytes: dst, count: got)) }
-                        if st == COMPRESSION_STATUS_END { done = true; break }
-                    } while s.src_size > 0 || s.dst_size == 0
-                    if left == 0 && !done && n == 0 { throw Zip.ZipError.corrupt("inflate truncated") }
-                }
-            }
-            if !progress(count - left) { throw Cancelled() }
-        }
+        #if canImport(Compression)
+        var engine = try AppleInflateEngine()
+        #else
+        guard count <= 256 << 20 else { throw Zip.ZipError.tooBig("deflated entry") }
+        var engine = BufferedInflateEngine()
+        #endif
+        try InflateDriver.run(total: count, chunk: Self.chunk, read: { off, n in try self.source.read(at: start + off, count: n) },
+                              step: { try engine.step($0, finalize: $1, emit: emit) }, progress: progress)
     }
-    #endif
 
     /// Small entry into memory (manifest, settings, pack images). Refuses anything bigger than `limit`.
     public func data(_ e: Entry, limit: Int = 128 << 20) throws -> Data {
@@ -322,6 +306,91 @@ public final class ZipReader {
         return !n.hasPrefix("/") && !n.split(separator: "/").contains("..") && !n.isEmpty
     }
 }
+
+/// Drives a step-wise inflater over a compressed range read in chunks. Robust to decoders that consume input early and
+/// hand back output over several later calls (Apple's Compression does this for multi-block streams): it keeps calling
+/// with FINALIZE until the decoder reports the end, and only calls the data truncated when a call with all input given
+/// makes no progress at all. (3.1.4 stopped one call too early there: "inflate truncated" on big manifests.)
+public enum InflateDriver {
+    public enum Failure: Error, Equatable { case truncated(UInt64), stalled }
+    public struct Step { public var consumed: Int; public var produced: Int; public var ended: Bool
+        public init(consumed: Int, produced: Int, ended: Bool) { self.consumed = consumed; self.produced = produced; self.ended = ended }
+    }
+
+    /// - read(offset, count): compressed bytes relative to the start of the range.
+    /// - step(buffer, finalize): feed `buffer` (unconsumed input; empty when none is left); emit output; report progress.
+    public static func run(total: UInt64, chunk: Int, read: (UInt64, Int) throws -> Data,
+                           step: (Data, Bool) throws -> Step, progress: (UInt64) -> Bool = { _ in true }) throws {
+        var off: UInt64 = 0
+        var pending = Data()
+        var idle = 0
+        while true {
+            if pending.isEmpty && off < total {
+                let n = Int(min(total - off, UInt64(chunk)))
+                pending = try read(off, n)
+                guard pending.count == n else { throw Zip.ZipError.corrupt("short read: \(pending.count) of \(n) B at +\(off)") }
+                off += UInt64(n)
+                if !progress(off) { throw ZipReader.Cancelled() }
+            }
+            let finalize = off == total
+            let r = try Zip.pool { try step(pending, finalize) }
+            if r.consumed > 0 { pending = r.consumed >= pending.count ? Data() : Data(pending.dropFirst(r.consumed)) }
+            if r.ended { return }
+            if r.consumed == 0 && r.produced == 0 {
+                idle += 1
+                if finalize && pending.isEmpty { if idle >= 3 { throw Failure.truncated(total) } }
+                else if idle >= 64 { throw Failure.stalled }
+            } else { idle = 0 }
+        }
+    }
+}
+
+#if canImport(Compression)
+/// Apple Compression raw-DEFLATE decoder, one call per step.
+final class AppleInflateEngine {
+    private var s: compression_stream
+    private let cap = 256 * 1024
+    private let dst: UnsafeMutablePointer<UInt8>
+    init() throws {
+        dst = UnsafeMutablePointer<UInt8>.allocate(capacity: cap)
+        s = compression_stream(dst_ptr: dst, dst_size: cap, src_ptr: UnsafePointer(dst), src_size: 0, state: nil)
+        guard compression_stream_init(&s, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { dst.deallocate(); throw Zip.ZipError.corrupt("inflate init") }
+    }
+    deinit { compression_stream_destroy(&s); dst.deallocate() }
+    func step(_ input: Data, finalize: Bool, emit: (Data) throws -> Void) throws -> InflateDriver.Step {
+        let flags = finalize ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+        let (st, consumed, produced): (compression_status, Int, Int) = input.withUnsafeBytes { (sp: UnsafeRawBufferPointer) in
+            let base = sp.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(dst)
+            s.src_ptr = base; s.src_size = input.count
+            s.dst_ptr = dst; s.dst_size = cap
+            let st = compression_stream_process(&s, flags)
+            return (st, input.count - s.src_size, cap - s.dst_size)
+        }
+        guard st != COMPRESSION_STATUS_ERROR else { throw Zip.ZipError.corrupt("inflate data error") }
+        if produced > 0 { try emit(Data(bytes: dst, count: produced)) }
+        return InflateDriver.Step(consumed: consumed, produced: produced, ended: st == COMPRESSION_STATUS_END)
+    }
+}
+#else
+/// Linux test host: collects the input, inflates it with the pure-Swift decoder at FINALIZE, then hands the output back
+/// 64 KB per call: the same "input gone, output still coming" pattern that broke 3.1.4 on the iPhone.
+struct BufferedInflateEngine {
+    var input = Data(), out: Data?, sent = 0
+    static let piece = 64 * 1024
+    mutating func step(_ d: Data, finalize: Bool, emit: (Data) throws -> Void) throws -> InflateDriver.Step {
+        input.append(d)
+        guard finalize else { return InflateDriver.Step(consumed: d.count, produced: 0, ended: false) }
+        if out == nil {
+            do { out = try Inflate.raw(input) } catch { throw InflateDriver.Failure.truncated(UInt64(input.count)) }
+            input = Data()
+        }
+        let o = out!
+        let n = min(Self.piece, o.count - sent)
+        if n > 0 { try emit(o.subdata(in: (o.startIndex + sent)..<(o.startIndex + sent + n))); sent += n }
+        return InflateDriver.Step(consumed: d.count, produced: n, ended: sent == o.count)
+    }
+}
+#endif
 
 #if !canImport(Compression)
 /// Small pure-Swift DEFLATE decoder (RFC 1951) for platforms without Apple's Compression framework (the Linux

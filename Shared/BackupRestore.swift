@@ -11,7 +11,13 @@ public enum BackupRestore {
     public static let manifestName = "sticker-vault-manifest.json"
     public static let settingsName = "sticker-vault-settings.json"
 
-    public struct Result { public var added: Int; public var settings: Data?; public var bytes: UInt64; public var zip64: Bool }
+    public struct Result {
+        public var added: Int; public var settings: Data?; public var bytes: UInt64; public var zip64: Bool
+        /// Files that couldn't be read (damaged entry): their stickers are left out, everything else is restored.
+        public var skipped: Int = 0
+        /// The first such failure, with entry name and offsets (for bug reports).
+        public var firstError: String?
+    }
     public struct NotABackup: Error, LocalizedError { public init() {}; public var errorDescription: String? { "That zip isn't a Sticker Vault backup (no sticker-vault-manifest.json)." } }
     public struct NoSpace: Error, LocalizedError {
         public let need: Int64, free: Int64
@@ -48,13 +54,23 @@ public enum BackupRestore {
 
         var extracted: [URL] = []
         var done: UInt64 = 0
+        var skipped = 0, firstError: String?
         do {
             for w in wanted {
                 let u = fileURL(w.rel)
                 try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let base = done
-                try zip.extract(w.entry, to: u) { n in progress(base + n, total) }
-                extracted.append(u)
+                do {
+                    try zip.extract(w.entry, to: u) { n in progress(base + n, total) }
+                    extracted.append(u)
+                } catch let c as ZipReader.Cancelled { throw c }
+                catch let e as CocoaError where e.code == .fileWriteOutOfSpace { throw e }
+                catch {
+                    // One damaged file must not sink a 12 GB restore: skip it (extract already removed the partial
+                    // file), its sticker is left out of the merge below, and the count is reported.
+                    skipped += 1
+                    if firstError == nil { firstError = (error as? LocalizedError)?.errorDescription ?? "\(error)" }
+                }
                 done += w.entry.size
                 if !progress(done, total) { throw ZipReader.Cancelled() }
             }
@@ -79,6 +95,6 @@ public enum BackupRestore {
         // Files extracted for stickers the final merge didn't take (another change raced us) are removed.
         let final = Set(added.compactMap { remoteById[$0] }.flatMap { [$0.file, $0.companion].compactMap { $0 } }.map { fileURL($0).standardizedFileURL.path })
         for u in extracted where !final.contains(u.standardizedFileURL.path) { try? fm.removeItem(at: u) }
-        return Result(added: added.count, settings: settings, bytes: done, zip64: zip.isZip64)
+        return Result(added: added.count, settings: settings, bytes: done, zip64: zip.isZip64, skipped: skipped, firstError: firstError)
     }
 }

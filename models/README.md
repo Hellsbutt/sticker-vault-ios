@@ -1,7 +1,12 @@
 # Detailed tagger models (v3.1.4)
 
-The app bundles two Core ML packages (not stored in git: GitHub's 100 MB file limit). `build.sh` copies them from
-`$SV_MODELS` (default `../models-src`).
+The app bundles two Core ML packages. They're over GitHub's 100 MB file limit, so they live as assets of the GitHub
+release **models-v1** (`JoyTag.mlpackage.zip`, `WDTagger.mlpackage.zip`, `models.sha256`). `build.sh` copies them from
+`$SV_MODELS` (default `../models-src`) and, if they're missing, downloads + verifies them from that release with `gh`:
+
+```
+gh release download models-v1 -R Hellsbutt/sticker-vault-ios -D ../models-src   # manual equivalent, then unzip
+```
 
 | Package | Source | Labels | Weights | Size |
 |---|---|---|---|---|

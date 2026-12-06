@@ -134,7 +134,7 @@ final class BackupCenter: ObservableObject {
         case .success(let x):
             endBackground(success: true)
             AppModel.shared.show("Restored \(x.added) new sticker\(x.added == 1 ? "" : "s")")
-            finished = Finished(title: "Restore finished", message: "\(x.added) new sticker\(x.added == 1 ? "" : "s") (\(BackupPlanner.formatSize(Int64(x.bytes)))) merged from \(name). Stickers you already had were kept; newest changes win.")
+            finished = Finished(title: "Restore finished", message: "\(x.added) new sticker\(x.added == 1 ? "" : "s") (\(BackupPlanner.formatSize(Int64(x.bytes)))) merged from \(name). Stickers you already had were kept; newest changes win." + (x.skipped > 0 ? "\n\n\(x.skipped) damaged file\(x.skipped == 1 ? " was" : "s were") skipped, so \(x.skipped == 1 ? "its sticker" : "those stickers") weren't added. First problem: \(x.firstError ?? "unknown")" : ""))
             AppModel.shared.runOfflineTags()
         case .failure(let e):
             endBackground(success: false)
