@@ -141,6 +141,7 @@ public enum BackupWriter {
     /// - progress: called after each sticker with (done, total); return false to cancel.
     public static func write(job: BackupJob, index: VaultIndex, settings: Data?, fileURL: (String) -> URL,
                              encode: (VaultIndex) throws -> Data, to sink: ZipSink,
+                             forceZip64: Bool = false,
                              progress: (Int, Int) -> Bool = { _, _ in true }) throws -> Result {
         var m = BackupPlanner.manifest(for: job, index: index)
         // Leave out stickers whose original is missing so the manifest never points at absent files.
@@ -152,7 +153,7 @@ public enum BackupWriter {
             m.items = present; m.recent = m.recent.filter { keep.contains($0) }
             m.pendingReview = m.pendingReview.filter { keep.contains($0.stickerId) }
         }
-        let z = ZipStreamWriter(sink: sink)
+        let z = ZipStreamWriter(sink: sink, forceZip64: forceZip64)
         try z.addDeflated("sticker-vault-manifest.json", try encode(m))
         if job.full, let s = settings { try z.addDeflated("sticker-vault-settings.json", s) }
         let total = m.items.count

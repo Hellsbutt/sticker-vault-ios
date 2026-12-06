@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TOP="$(dirname "$HERE")"
 VERSION="${VERSION:-3.1}"
-BUILDNUM="${BUILDNUM:-2}"
+BUILDNUM="${BUILDNUM:-3}"
 L="$TOP/theos/toolchain/linux"; T="$L/iphone/bin"
 S="$TOP/theos/swift63/usr"; SDK="$TOP/theos/sdks-new/iPhoneOS26.5.sdk"; R="$TOP/theos/swift63-ios-res"
 [ -x "$S/bin/swiftc" ] && [ -d "$SDK" ] && [ -f "$R/module.modulemap" ] || { echo "Run ./setup-sdk26.sh first"; exit 1; }

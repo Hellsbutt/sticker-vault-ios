@@ -283,23 +283,16 @@ public final class VaultStore {
         try sink.close()
     }
 
-    public func restoreBackup(_ data: Data) throws -> Int {
-        let entries = try Zip.read(data)
-        guard let m = entries.first(where: { $0.name == "sticker-vault-manifest.json" }) else { throw Zip.ZipError.badArchive }
-        let remote = try Self.decode(m.data)
-        let files = Dictionary(entries.map { ($0.name, $0.data) }, uniquingKeysWith: { a, _ in a })
-        let added: [String] = mutate { i in
-            let (merged, newIds) = VaultMerge.merge(local: i, remote: remote)
-            i = merged
-            return newIds
-        }
-        let i = index()
-        for id in added {
-            guard let s = i.items.first(where: { $0.id == id }) else { continue }
-            for rel in [s.file, s.companion].compactMap({ $0 }) { try? files["files/" + rel]?.write(to: url(rel), options: .atomic) }
-        }
-        if let sd = files["sticker-vault-settings.json"], let x = try? JSONSerialization.jsonObject(with: sd) as? [String: Any] { SVSettings.importDict(x) }
+    /// v3.1 streaming restore from a zip on disk (any size, ZIP64). Memory stays at the manifest plus 1 MB chunks.
+    /// - progress: (bytes extracted, bytes to extract); return false to cancel (nothing changes then).
+    public func restoreBackup(from zipURL: URL, progress: (UInt64, UInt64) -> Bool = { _, _ in true }) throws -> BackupRestore.Result {
+        let zip = try ZipReader(url: zipURL)
+        let free = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+        let r = try BackupRestore.restore(zip: zip, decode: Self.decode, current: { index() },
+                                          commit: { body in mutate(body) }, fileURL: { self.url($0) },
+                                          freeSpace: free, progress: progress)
+        if let sd = r.settings, let x = try? JSONSerialization.jsonObject(with: sd) as? [String: Any] { SVSettings.importDict(x) }
         didChange()
-        return added.count
+        return r
     }
 }

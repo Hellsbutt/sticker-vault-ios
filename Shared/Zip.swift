@@ -3,83 +3,50 @@ import Foundation
 import Compression
 #endif
 
-/// Minimal ZIP support: write (stored) for backups, read (stored + deflate) for backups and .wastickers packs.
+/// ZIP support. Reading streams through a random-access source (a FileHandle for backups of any size, or Data for
+/// small sticker packs), understands ZIP64 (EOCD64 locator/record, 0x0001 extra fields), STORED and DEFLATE.
 public enum Zip {
     public struct Entry { public let name: String; public let data: Data }
-    public enum ZipError: Error { case badArchive, unsupported(UInt16), corrupt(String) }
+    public enum ZipError: Error, LocalizedError {
+        case badArchive, unsupported(UInt16), corrupt(String), tooBig(String)
+        public var errorDescription: String? {
+            switch self {
+            case .badArchive: return "That file isn't a zip (no end record). If it's still copying, wait until it finishes."
+            case .unsupported(let m): return "The zip uses compression method \(m), which isn't supported."
+            case .corrupt(let w): return "The zip is damaged or incomplete (\(w))."
+            case .tooBig(let n): return "\(n) is too big to read into memory."
+            }
+        }
+    }
 
     static let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
         var c = UInt32(i)
         for _ in 0..<8 { c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 }
         return c
     }
-    public static func crc32(_ d: Data) -> UInt32 {
-        var c: UInt32 = 0xFFFFFFFF
-        d.withUnsafeBytes { (p: UnsafeRawBufferPointer) in for b in p { c = crcTable[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) } }
+    public static func crc32(_ d: Data) -> UInt32 { crc32Update(0, d) }
+    /// Incremental CRC-32 (pass the previous result; start with 0).
+    public static func crc32Update(_ prev: UInt32, _ d: Data) -> UInt32 {
+        var c: UInt32 = prev ^ 0xFFFFFFFF
+        crcTable.withUnsafeBufferPointer { t in
+            d.withUnsafeBytes { (p: UnsafeRawBufferPointer) in for b in p { c = t[Int((c ^ UInt32(b)) & 0xFF)] ^ (c >> 8) } }
+        }
         return c ^ 0xFFFFFFFF
     }
 
-    private static func le16(_ v: UInt16, _ d: inout Data) { d.append(UInt8(v & 0xFF)); d.append(UInt8(v >> 8)) }
-    private static func le32(_ v: UInt32, _ d: inout Data) { for s in stride(from: 0, to: 32, by: 8) { d.append(UInt8((v >> UInt32(s)) & 0xFF)) } }
-
-    /// Streams a stored (uncompressed) ZIP to `url`. Stickers are already compressed, so storing is fastest.
+    /// Small stored zip from files on disk (kept for simple callers; backups use BackupWriter).
     public static func write(entries: [(name: String, url: URL)], extra: [Entry], to url: URL) throws {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let h = try FileHandle(forWritingTo: url)
-        defer { try? h.close() }
-        var central = Data(), offset: UInt32 = 0, count: UInt16 = 0
-        func add(_ name: String, _ data: Data) {
-            let nameData = Data(name.utf8), crc = crc32(data)
-            var local = Data()
-            le32(0x04034b50, &local); le16(20, &local); le16(0x0800, &local); le16(0, &local); le16(0, &local); le16(0x21, &local)
-            le32(crc, &local); le32(UInt32(data.count), &local); le32(UInt32(data.count), &local)
-            le16(UInt16(nameData.count), &local); le16(0, &local); local.append(nameData)
-            h.write(local); h.write(data)
-            var c = Data()
-            le32(0x02014b50, &c); le16(20, &c); le16(20, &c); le16(0x0800, &c); le16(0, &c); le16(0, &c); le16(0x21, &c)
-            le32(crc, &c); le32(UInt32(data.count), &c); le32(UInt32(data.count), &c)
-            le16(UInt16(nameData.count), &c); le16(0, &c); le16(0, &c); le16(0, &c); le16(0, &c); le32(0, &c); le32(offset, &c)
-            c.append(nameData); central.append(c)
-            offset += UInt32(local.count + data.count); count += 1
-        }
-        for e in extra { add(e.name, e.data) }
-        for e in entries { if let d = try? Data(contentsOf: e.url) { add(e.name, d) } }
-        var end = Data()
-        le32(0x06054b50, &end); le16(0, &end); le16(0, &end); le16(count, &end); le16(count, &end)
-        le32(UInt32(central.count), &end); le32(offset, &end); le16(0, &end)
-        h.write(central); h.write(end)
+        let sink = try FileSink(url: url)
+        let w = ZipStreamWriter(sink: sink)
+        for e in extra { try w.addStored(e.name, e.data) }
+        for e in entries { if let d = try? Data(contentsOf: e.url) { try w.addStored(e.name, d) } }
+        try w.finish(); try sink.close()
     }
 
+    /// Whole-archive read into memory: only for small archives (sticker packs, tests). Backups use ZipReader.
     public static func read(_ d: Data) throws -> [Entry] {
-        let b = [UInt8](d)
-        func u16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
-        func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
-        guard b.count >= 22 else { throw ZipError.badArchive }
-        var eocd = -1
-        var i = b.count - 22
-        while i >= max(0, b.count - 65557) { if u32(i) == 0x06054b50 { eocd = i; break }; i -= 1 }
-        guard eocd >= 0 else { throw ZipError.badArchive }
-        let n = u16(eocd + 10)
-        var p = u32(eocd + 16)
-        var out: [Entry] = []
-        for _ in 0..<n {
-            guard p + 46 <= b.count, u32(p) == 0x02014b50 else { throw ZipError.corrupt("central") }
-            let method = UInt16(u16(p + 10)), csize = u32(p + 20), usize = u32(p + 24)
-            let nlen = u16(p + 28), xlen = u16(p + 30), clen = u16(p + 32), loff = u32(p + 42)
-            let name = String(decoding: b[(p + 46)..<(p + 46 + nlen)], as: UTF8.self)
-            p += 46 + nlen + xlen + clen
-            guard loff + 30 <= b.count, u32(loff) == 0x04034b50 else { throw ZipError.corrupt("local") }
-            let start = loff + 30 + u16(loff + 26) + u16(loff + 28)
-            guard start + csize <= b.count else { throw ZipError.corrupt("size") }
-            if name.hasSuffix("/") { continue }
-            let raw = Data(b[start..<(start + csize)])
-            switch method {
-            case 0: out.append(Entry(name: name, data: raw))
-            case 8: out.append(Entry(name: name, data: try inflate(raw, expected: usize)))
-            default: throw ZipError.unsupported(method)
-            }
-        }
-        return out
+        let r = try ZipReader(source: DataSource(d))
+        return try r.entries.filter { !$0.isDirectory }.map { Entry(name: $0.name, data: try r.data($0, limit: Int.max)) }
     }
 
     static func inflate(_ raw: Data, expected: Int) throws -> Data {
@@ -99,6 +66,260 @@ public enum Zip {
         guard out.count == expected else { throw ZipError.corrupt("inflate") }
         return out
         #endif
+    }
+
+    /// Runs `body` inside an autorelease pool where one exists, so per-chunk Data buffers are freed right away.
+    @inline(__always) static func pool<T>(_ body: () throws -> T) rethrows -> T {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool { try body() }
+        #else
+        return try body()
+        #endif
+    }
+}
+
+/// Random-access bytes for ZipReader.
+public protocol ZipSource: AnyObject {
+    var size: UInt64 { get }
+    func read(at offset: UInt64, count: Int) throws -> Data
+}
+
+public final class FileSource: ZipSource {
+    let handle: FileHandle
+    public let size: UInt64
+    public init(url: URL) throws {
+        handle = try FileHandle(forReadingFrom: url)
+        size = try handle.seekToEnd()
+    }
+    deinit { try? handle.close() }
+    public func read(at offset: UInt64, count: Int) throws -> Data {
+        try handle.seek(toOffset: offset)
+        return try handle.read(upToCount: count) ?? Data()
+    }
+}
+
+public final class DataSource: ZipSource {
+    let data: Data
+    public var size: UInt64 { UInt64(data.count) }
+    public init(_ d: Data) { data = d }
+    public func read(at offset: UInt64, count: Int) throws -> Data {
+        let s = data.startIndex + Int(min(offset, size)), e = min(s + count, data.endIndex)
+        return Data(data[s..<e])
+    }
+}
+
+/// Streaming ZIP reader. Memory: the central directory entry list (~100 B per file) plus one chunk (1 MB) at a time,
+/// whatever the archive size.
+public final class ZipReader {
+    public struct Entry {
+        public let name: String
+        public let method: UInt16
+        public let crc: UInt32
+        public let compressedSize: UInt64
+        public let size: UInt64
+        public let localOffset: UInt64
+        public var isDirectory: Bool { name.hasSuffix("/") }
+    }
+    public struct Cancelled: Error, LocalizedError { public init() {}; public var errorDescription: String? { "Cancelled" } }
+
+    public static let chunk = 1 << 20
+    public let source: ZipSource
+    public private(set) var entries: [Entry] = []
+    public private(set) var isZip64 = false
+
+    // Small read-ahead window used while parsing headers.
+    private var winStart: UInt64 = 0
+    private var win = [UInt8]()
+
+    public convenience init(url: URL) throws { try self.init(source: FileSource(url: url)) }
+
+    public init(source: ZipSource) throws {
+        self.source = source
+        try parseDirectory()
+    }
+
+    private func bytes(_ off: UInt64, _ n: Int) throws -> ArraySlice<UInt8> {
+        if off < winStart || off + UInt64(n) > winStart + UInt64(win.count) {
+            guard off + UInt64(n) <= source.size else { throw Zip.ZipError.corrupt("past end") }
+            win = [UInt8](try source.read(at: off, count: max(n, 256 * 1024)))
+            winStart = off
+            guard win.count >= n else { throw Zip.ZipError.corrupt("short read") }
+        }
+        let i = Int(off - winStart)
+        return win[i..<(i + n)]
+    }
+    private static func u16(_ b: ArraySlice<UInt8>, _ i: Int) -> UInt64 { let s = b.startIndex + i; return UInt64(b[s]) | UInt64(b[s + 1]) << 8 }
+    private static func u32(_ b: ArraySlice<UInt8>, _ i: Int) -> UInt64 { u16(b, i) | u16(b, i + 2) << 16 }
+    private static func u64(_ b: ArraySlice<UInt8>, _ i: Int) -> UInt64 { u32(b, i) | u32(b, i + 4) << 32 }
+
+    private func parseDirectory() throws {
+        let size = source.size
+        guard size >= 22 else { throw Zip.ZipError.badArchive }
+        let tailLen = Int(min(size, 22 + 65_535 + 20))
+        let tailStart = size - UInt64(tailLen)
+        let tail = [UInt8](try source.read(at: tailStart, count: tailLen))
+        guard tail.count == tailLen else { throw Zip.ZipError.corrupt("tail") }
+        let t = tail[...]
+        var e = tailLen - 22
+        while e >= 0 && !(tail[e] == 0x50 && tail[e + 1] == 0x4b && tail[e + 2] == 5 && tail[e + 3] == 6) { e -= 1 }
+        guard e >= 0 else { throw Zip.ZipError.badArchive }
+        var count = Self.u16(t, e + 10), cdSize = Self.u32(t, e + 12), cdOffset = Self.u32(t, e + 16)
+        // ZIP64: locator sits right before the EOCD.
+        let locAt = UInt64(e) + tailStart
+        if locAt >= 20 {
+            let loc = try bytes(locAt - 20, 20)
+            if Self.u32(loc, 0) == 0x07064b50 {
+                let recAt = Self.u64(loc, 8)
+                let rec = try bytes(recAt, 56)
+                guard Self.u32(rec, 0) == 0x06064b50 else { throw Zip.ZipError.corrupt("zip64 end record") }
+                count = Self.u64(rec, 32); cdSize = Self.u64(rec, 40); cdOffset = Self.u64(rec, 48)
+                isZip64 = true
+            }
+        }
+        guard cdOffset + cdSize <= size else { throw Zip.ZipError.corrupt("central directory offset") }
+        var p = cdOffset
+        var out: [Entry] = []
+        out.reserveCapacity(Int(min(count, 1_000_000)))
+        for _ in 0..<count {
+            let h = try bytes(p, 46)
+            guard Self.u32(h, 0) == 0x02014b50 else { throw Zip.ZipError.corrupt("central") }
+            let method = UInt16(Self.u16(h, 10)), crc = UInt32(Self.u32(h, 16))
+            var csize = Self.u32(h, 20), usize = Self.u32(h, 24)
+            let nlen = Int(Self.u16(h, 28)), xlen = Int(Self.u16(h, 30)), clen = Int(Self.u16(h, 32))
+            var loff = Self.u32(h, 42)
+            let var_ = try bytes(p + 46, nlen + xlen)
+            let name = String(decoding: var_.prefix(nlen), as: UTF8.self)
+            if usize == 0xFFFF_FFFF || csize == 0xFFFF_FFFF || loff == 0xFFFF_FFFF {
+                var x = nlen
+                while x + 4 <= nlen + xlen {
+                    let id = Self.u16(var_, x), len = Int(Self.u16(var_, x + 2))
+                    if id == 0x0001 {
+                        var q = x + 4
+                        let end = q + len
+                        if usize == 0xFFFF_FFFF, q + 8 <= end { usize = Self.u64(var_, q); q += 8 }
+                        if csize == 0xFFFF_FFFF, q + 8 <= end { csize = Self.u64(var_, q); q += 8 }
+                        if loff == 0xFFFF_FFFF, q + 8 <= end { loff = Self.u64(var_, q); q += 8 }
+                        isZip64 = true
+                        break
+                    }
+                    x += 4 + len
+                }
+            }
+            out.append(Entry(name: name, method: method, crc: crc, compressedSize: csize, size: usize, localOffset: loff))
+            p += UInt64(46 + nlen + xlen + clen)
+        }
+        entries = out
+    }
+
+    /// Where the entry's bytes start (after its local header).
+    public func dataOffset(_ e: Entry) throws -> UInt64 {
+        let h = try bytes(e.localOffset, 30)
+        guard Self.u32(h, 0) == 0x04034b50 else { throw Zip.ZipError.corrupt("local header of \(e.name)") }
+        let start = e.localOffset + 30 + Self.u16(h, 26) + Self.u16(h, 28)
+        guard start + e.compressedSize <= source.size else { throw Zip.ZipError.corrupt("size of \(e.name)") }
+        return start
+    }
+
+    /// Streams the entry's uncompressed bytes to `write` in chunks and checks the CRC.
+    /// `progress(bytesOfThisEntryConsumed)` returning false cancels.
+    public func stream(_ e: Entry, to write: (Data) throws -> Void, progress: (UInt64) -> Bool = { _ in true }) throws {
+        var pos = try dataOffset(e)
+        var left = e.compressedSize
+        var crc: UInt32 = 0, produced: UInt64 = 0
+        func emit(_ d: Data) throws { crc = Zip.crc32Update(crc, d); produced += UInt64(d.count); try write(d) }
+        switch e.method {
+        case 0:
+            while left > 0 {
+                try Zip.pool {
+                    let n = Int(min(left, UInt64(Self.chunk)))
+                    let d = try source.read(at: pos, count: n)
+                    guard d.count == n else { throw Zip.ZipError.corrupt("short read in \(e.name)") }
+                    try emit(d)
+                    pos += UInt64(n); left -= UInt64(n)
+                }
+                if !progress(e.compressedSize - left) { throw Cancelled() }
+            }
+        case 8:
+            #if canImport(Compression)
+            try inflateStream(from: pos, count: e.compressedSize, emit: emit, progress: progress)
+            #else
+            // Linux test host: no streaming inflater; deflated entries are only small JSON there.
+            guard e.compressedSize <= 256 << 20 else { throw Zip.ZipError.tooBig(e.name) }
+            let raw = try source.read(at: pos, count: Int(e.compressedSize))
+            try emit(try Inflate.raw(raw))
+            #endif
+        default: throw Zip.ZipError.unsupported(e.method)
+        }
+        guard produced == e.size else { throw Zip.ZipError.corrupt("length of \(e.name)") }
+        guard crc == e.crc else { throw Zip.ZipError.corrupt("checksum of \(e.name)") }
+    }
+
+    #if canImport(Compression)
+    private func inflateStream(from start: UInt64, count: UInt64, emit: (Data) throws -> Void, progress: (UInt64) -> Bool) throws {
+        let outCap = 256 * 1024
+        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: outCap)
+        defer { dst.deallocate() }
+        var s = compression_stream(dst_ptr: dst, dst_size: outCap, src_ptr: UnsafePointer(dst), src_size: 0, state: nil)
+        guard compression_stream_init(&s, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { throw Zip.ZipError.corrupt("inflate init") }
+        defer { compression_stream_destroy(&s) }
+        var pos = start, left = count, done = false
+        while !done {
+            try Zip.pool {
+                let n = Int(min(left, UInt64(Self.chunk)))
+                let src = n > 0 ? try source.read(at: pos, count: n) : Data()
+                guard src.count == n else { throw Zip.ZipError.corrupt("short read") }
+                pos += UInt64(n); left -= UInt64(n)
+                let flags = left == 0 ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue) : 0
+                try src.withUnsafeBytes { (sp: UnsafeRawBufferPointer) in
+                    let base = sp.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(dst)
+                    s.src_ptr = base; s.src_size = n
+                    repeat {
+                        s.dst_ptr = dst; s.dst_size = outCap
+                        let st = compression_stream_process(&s, flags)
+                        guard st != COMPRESSION_STATUS_ERROR else { throw Zip.ZipError.corrupt("inflate") }
+                        let got = outCap - s.dst_size
+                        if got > 0 { try emit(Data(bytes: dst, count: got)) }
+                        if st == COMPRESSION_STATUS_END { done = true; break }
+                    } while s.src_size > 0 || s.dst_size == 0
+                    if left == 0 && !done && n == 0 { throw Zip.ZipError.corrupt("inflate truncated") }
+                }
+            }
+            if !progress(count - left) { throw Cancelled() }
+        }
+    }
+    #endif
+
+    /// Small entry into memory (manifest, settings, pack images). Refuses anything bigger than `limit`.
+    public func data(_ e: Entry, limit: Int = 128 << 20) throws -> Data {
+        guard e.size <= UInt64(limit) else { throw Zip.ZipError.tooBig(e.name) }
+        var out = Data(); out.reserveCapacity(Int(e.size))
+        try stream(e, to: { out.append($0) })
+        return out
+    }
+
+    /// Streams the entry into `url` via `url.part`, then moves it into place. Removes the partial file on failure.
+    public func extract(_ e: Entry, to url: URL, progress: (UInt64) -> Bool = { _ in true }) throws {
+        let fm = FileManager.default
+        let part = url.appendingPathExtension("part")
+        try? fm.removeItem(at: part)
+        guard fm.createFile(atPath: part.path, contents: nil) else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: part.path])
+        }
+        do {
+            let h = try FileHandle(forWritingTo: part)
+            do {
+                try stream(e, to: { try h.write(contentsOf: $0) }, progress: progress)
+                try h.close()
+            } catch { try? h.close(); throw error }
+            if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+            try fm.moveItem(at: part, to: url)
+        } catch { try? fm.removeItem(at: part); throw error }
+    }
+
+    /// Entry names that are safe to place under a folder (no absolute paths, no "..").
+    public static func isSafe(_ name: String) -> Bool {
+        let n = name.replacingOccurrences(of: "\\", with: "/")
+        return !n.hasPrefix("/") && !n.split(separator: "/").contains("..") && !n.isEmpty
     }
 }
 
@@ -229,26 +450,25 @@ public final class DataSink: ZipSink {
 }
 
 /// v3.1 streaming ZIP writer (same layout as Android 3.2.1): media STORED with a precomputed CRC, JSON DEFLATED
-/// (stored on platforms without the Compression framework — still a valid zip). No data descriptors, no ZIP64.
+/// (stored on platforms without the Compression framework — still a valid zip). No data descriptors.
+/// Switches to ZIP64 records automatically past 4 GB / 65,535 entries (or always with `forceZip64`, for tests).
+/// Local headers only get a ZIP64 extra when an entry itself is ≥ 4 GB (or forced), so Android's streaming
+/// ZipInputStream reads every normal backup exactly as before.
 public final class ZipStreamWriter {
-    public enum WriteError: Error, LocalizedError {
-        case tooLarge, tooManyEntries
-        public var errorDescription: String? {
-            switch self {
-            case .tooLarge: return "The backup is bigger than 4 GB. Back up fewer folders at a time (One file per folder)."
-            case .tooManyEntries: return "Too many files for one backup. Use One file per folder."
-            }
-        }
-    }
     private let sink: ZipSink
+    private let force64: Bool
     private var central = Data()
     private var count = 0
     public private(set) var bytesWritten: UInt64 = 0
+    public private(set) var usedZip64 = false
 
-    public init(sink: ZipSink) { self.sink = sink }
+    /// - startOffset: bytes already in the file before the zip starts (appending after other data).
+    public init(sink: ZipSink, forceZip64: Bool = false, startOffset: UInt64 = 0) { self.sink = sink; force64 = forceZip64; bytesWritten = startOffset }
 
     private static func le16(_ v: UInt16, _ d: inout Data) { d.append(UInt8(v & 0xFF)); d.append(UInt8(v >> 8)) }
     private static func le32(_ v: UInt32, _ d: inout Data) { for s in stride(from: 0, to: 32, by: 8) { d.append(UInt8((v >> UInt32(s)) & 0xFF)) } }
+    private static func le64(_ v: UInt64, _ d: inout Data) { for s in stride(from: 0, to: 64, by: 8) { d.append(UInt8((v >> UInt64(s)) & 0xFF)) } }
+    private static let max32: UInt64 = 0xFFFF_FFFF
 
     public func addStored(_ name: String, _ data: Data) throws { try add(name, raw: data, payload: data, method: 0) }
 
@@ -258,33 +478,58 @@ public final class ZipStreamWriter {
     }
 
     private func add(_ name: String, raw: Data, payload: Data, method: UInt16) throws {
-        guard count < 65_535 else { throw WriteError.tooManyEntries }
         let offset = bytesWritten
         let nameData = Data(name.utf8), crc = Zip.crc32(raw)
-        guard offset + UInt64(30 + nameData.count + payload.count) < 0xFFFF_FFFF else { throw WriteError.tooLarge }
+        let usize = UInt64(raw.count), csize = UInt64(payload.count)
+        let sizes64 = force64 || usize >= Self.max32 || csize >= Self.max32
+        let off64 = force64 || offset >= Self.max32
+        if sizes64 || off64 { usedZip64 = true }
         var local = Data()
-        Self.le32(0x04034b50, &local); Self.le16(20, &local); Self.le16(0x0800, &local); Self.le16(method, &local)
+        var lx = Data()
+        if sizes64 { Self.le16(1, &lx); Self.le16(16, &lx); Self.le64(usize, &lx); Self.le64(csize, &lx) }
+        Self.le32(0x04034b50, &local); Self.le16(sizes64 ? 45 : 20, &local); Self.le16(0x0800, &local); Self.le16(method, &local)
         Self.le16(0, &local); Self.le16(0x21, &local)
-        Self.le32(crc, &local); Self.le32(UInt32(payload.count), &local); Self.le32(UInt32(raw.count), &local)
-        Self.le16(UInt16(nameData.count), &local); Self.le16(0, &local); local.append(nameData)
+        Self.le32(crc, &local)
+        Self.le32(sizes64 ? 0xFFFF_FFFF : UInt32(csize), &local); Self.le32(sizes64 ? 0xFFFF_FFFF : UInt32(usize), &local)
+        Self.le16(UInt16(nameData.count), &local); Self.le16(UInt16(lx.count), &local); local.append(nameData); local.append(lx)
         try sink.write(local); try sink.write(payload)
+        var cx = Data()
+        if sizes64 || off64 {
+            var body = Data()
+            if sizes64 { Self.le64(usize, &body); Self.le64(csize, &body) }
+            if off64 { Self.le64(offset, &body) }
+            Self.le16(1, &cx); Self.le16(UInt16(body.count), &cx); cx.append(body)
+        }
+        let v: UInt16 = (sizes64 || off64) ? 45 : 20
         var c = Data()
-        Self.le32(0x02014b50, &c); Self.le16(20, &c); Self.le16(20, &c); Self.le16(0x0800, &c); Self.le16(method, &c)
+        Self.le32(0x02014b50, &c); Self.le16(v, &c); Self.le16(v, &c); Self.le16(0x0800, &c); Self.le16(method, &c)
         Self.le16(0, &c); Self.le16(0x21, &c)
-        Self.le32(crc, &c); Self.le32(UInt32(payload.count), &c); Self.le32(UInt32(raw.count), &c)
-        Self.le16(UInt16(nameData.count), &c); Self.le16(0, &c); Self.le16(0, &c); Self.le16(0, &c); Self.le16(0, &c)
-        Self.le32(0, &c); Self.le32(UInt32(offset), &c)
-        c.append(nameData); central.append(c)
-        bytesWritten += UInt64(local.count + payload.count); count += 1
+        Self.le32(crc, &c)
+        Self.le32(sizes64 ? 0xFFFF_FFFF : UInt32(csize), &c); Self.le32(sizes64 ? 0xFFFF_FFFF : UInt32(usize), &c)
+        Self.le16(UInt16(nameData.count), &c); Self.le16(UInt16(cx.count), &c); Self.le16(0, &c); Self.le16(0, &c); Self.le16(0, &c)
+        Self.le32(0, &c); Self.le32(off64 ? 0xFFFF_FFFF : UInt32(offset), &c)
+        c.append(nameData); c.append(cx); central.append(c)
+        bytesWritten += UInt64(local.count) + csize; count += 1
     }
 
     public func finish() throws {
-        guard bytesWritten + UInt64(central.count) + 22 < 0xFFFF_FFFF else { throw WriteError.tooLarge }
+        let cdOffset = bytesWritten, cdSize = UInt64(central.count)
+        let need64 = force64 || usedZip64 || count >= 0xFFFF || cdOffset >= Self.max32 || cdSize >= Self.max32
         var end = Data()
-        Self.le32(0x06054b50, &end); Self.le16(0, &end); Self.le16(0, &end); Self.le16(UInt16(count), &end); Self.le16(UInt16(count), &end)
-        Self.le32(UInt32(central.count), &end); Self.le32(UInt32(bytesWritten), &end); Self.le16(0, &end)
+        if need64 {
+            usedZip64 = true
+            let recAt = cdOffset + cdSize
+            Self.le32(0x06064b50, &end); Self.le64(44, &end); Self.le16(45, &end); Self.le16(45, &end)
+            Self.le32(0, &end); Self.le32(0, &end)
+            Self.le64(UInt64(count), &end); Self.le64(UInt64(count), &end); Self.le64(cdSize, &end); Self.le64(cdOffset, &end)
+            Self.le32(0x07064b50, &end); Self.le32(0, &end); Self.le64(recAt, &end); Self.le32(1, &end)
+        }
+        let n16 = force64 ? 0xFFFF : UInt16(min(count, 0xFFFF))
+        Self.le32(0x06054b50, &end); Self.le16(0, &end); Self.le16(0, &end); Self.le16(n16, &end); Self.le16(n16, &end)
+        Self.le32(force64 || cdSize >= Self.max32 ? 0xFFFF_FFFF : UInt32(cdSize), &end)
+        Self.le32(force64 || cdOffset >= Self.max32 ? 0xFFFF_FFFF : UInt32(cdOffset), &end); Self.le16(0, &end)
         try sink.write(central); try sink.write(end)
-        bytesWritten += UInt64(central.count + end.count)
+        bytesWritten += cdSize + UInt64(end.count)
     }
 
     static func deflate(_ d: Data) -> Data? {

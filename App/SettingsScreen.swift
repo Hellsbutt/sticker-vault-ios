@@ -23,6 +23,8 @@ struct SettingsScreen: View {
     @State private var apiKey = ""
     @State private var hasKey = Keychain.visionKey != nil
     @State private var restoring = false
+    @State private var docZips: [DocZip] = []
+    @State private var confirmZip: DocZip?
 
     var body: some View {
         NavigationStack {
@@ -62,10 +64,13 @@ struct SettingsScreen: View {
                 Section {
                     Button { BackupCenter.shared.export() } label: { row("externaldrive.badge.icloud", "Export backup…", SVSettings.lastBackup.map { "Last: " + $0.formatted(date: .abbreviated, time: .shortened) }) }
                     Button { restoring = true } label: { row("arrow.down.doc", "Restore / merge a backup…", nil) }
+                    ForEach(docZips) { z in
+                        Button { confirmZip = z } label: { row("doc.zipper", "Restore " + z.url.lastPathComponent, BackupPlanner.formatSize(z.size)) }
+                    }
                     Button { Task { model.show(await PhotosExport.export(model.stickers(.favourites, query: "")), symbol: "photo.fill") } } label: { row("photo.on.rectangle.angled", "Export Favourites to Photos", nil) }
                     Button { Task { model.show(await PhotosExport.export(model.index.items), symbol: "photo.fill") } } label: { row("photo.stack", "Export all to Photos", "\(model.index.items.count)") }
                 } header: { Text("Backup & export") } footer: {
-                    Text("Export asks what to back up (Favourites, any folder, or Everything), as one file or one file per folder. It keeps going in the background with progress and Cancel. Backups open on Android 3.2.1 too. Choose Google Drive in Files to keep them in Drive. Restoring merges: newest change wins; only an Everything backup carries deletions.")
+                    Text("Export asks what to back up (Favourites, any folder, or Everything), as one file or one file per folder. It keeps going in the background with progress and Cancel. Backups open on Android 3.2.1 too. Choose Google Drive in Files to keep them in Drive. Restoring merges: newest change wins; only an Everything backup carries deletions. Restores of any size run in the background with progress and Cancel. Zips put in Files › On My iPhone › Sticker Vault show up here for one-tap restore.")
                 }
                 Section("About") {
                     LabeledContent("Version", value: (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") + " (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
@@ -77,6 +82,33 @@ struct SettingsScreen: View {
             .scrollContentBackground(.hidden).background(Color.bg.ignoresSafeArea())
             .navigationTitle("Settings")
             .fileImporter(isPresented: $restoring, allowedContentTypes: [.zip]) { r in restore(r) }
+            .onAppear(perform: scanDocuments)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in scanDocuments() }
+            .confirmationDialog(confirmZip.map { "Restore \($0.url.lastPathComponent)?" } ?? "", isPresented: Binding(get: { confirmZip != nil }, set: { if !$0 { confirmZip = nil } }), titleVisibility: .visible) {
+                Button("Restore / merge") { if let z = confirmZip { confirmZip = nil; BackupCenter.shared.restore(z.url) } }
+                Button("Cancel", role: .cancel) { confirmZip = nil }
+            } message: { Text("Merges it into your vault (\(BackupPlanner.formatSize(confirmZip?.size ?? 0))). Nothing you have is removed unless it's an Everything backup with newer deletions.") }
+        }
+    }
+
+    struct DocZip: Identifiable { let url: URL; let size: Int64; var id: String { url.path } }
+
+    /// Zips in the app's own Documents folder (Files › On My iPhone › Sticker Vault, or copied in over USB).
+    func scanDocuments() {
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+            var found: [DocZip] = []
+            for dir in [docs, docs.appendingPathComponent("Inbox")] {
+                let urls = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles])) ?? []
+                for u in urls where u.pathExtension.lowercased() == "zip" {
+                    let v = try? u.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    guard v?.isRegularFile == true else { continue }
+                    found.append(DocZip(url: u, size: Int64(v?.fileSize ?? 0)))
+                }
+            }
+            let sorted = found.sorted { $0.url.lastPathComponent < $1.url.lastPathComponent }
+            await MainActor.run { docZips = sorted }
         }
     }
 
@@ -97,20 +129,7 @@ struct SettingsScreen: View {
 
     func restore(_ r: Result<URL, Error>) {
         guard case .success(let u) = r else { return }
-        model.busy = "Restoring backup…"
-        Task.detached(priority: .userInitiated) {
-            let ok = u.startAccessingSecurityScopedResource()
-            defer { if ok { u.stopAccessingSecurityScopedResource() } }
-            let result: Result<Int, Error> = Result { try VaultStore.shared.restoreBackup(Data(contentsOf: u, options: .mappedIfSafe)) }
-            await MainActor.run {
-                model.busy = nil
-                switch result {
-                case .success(let n): model.show("Restored \(n) new sticker\(n == 1 ? "" : "s")"); model.runOfflineTags()
-                case .failure(let e as Zip.ZipError): model.show("That file isn't a Sticker Vault backup (\(e))", symbol: "exclamationmark.circle.fill")
-                case .failure(let e): model.show("Restore failed: " + BackupCenter.describe(e), symbol: "exclamationmark.circle.fill")
-                }
-            }
-        }
+        BackupCenter.shared.restore(u)
     }
 }
 

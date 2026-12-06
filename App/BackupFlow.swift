@@ -14,6 +14,7 @@ final class BackupCenter: ObservableObject {
         var done = 0, total = 0
         var job = "", jobIndex = 1, jobCount = 1
         var cancelling = false
+        var restoring = false                       // restore: done/total are MB
         var fraction: Double { total == 0 ? 0 : Double(done) / Double(total) }
     }
     struct Finished: Identifiable {
@@ -53,6 +54,48 @@ final class BackupCenter: ObservableObject {
 
     func cancel() { cancelFlag.set(); running?.cancelling = true }
 
+    // MARK: restore (v3.1 build 3: streams any size / ZIP64 straight into the vault)
+    /// Restores a backup zip in the background with progress + Cancel. `url` may be security-scoped (Files picker)
+    /// or a plain file in the app's Documents folder.
+    func restore(_ url: URL) {
+        guard running == nil else { finished = Finished(title: "Something is already running", message: "Wait for the current backup or restore to finish, or cancel it.", failed: true); return }
+        running = Running(done: 0, total: 0, job: url.lastPathComponent, restoring: true)
+        cancelFlag = CancelFlag()
+        let flag = cancelFlag
+        beginBackground(total: 0, title: "Restoring stickers")
+        Task.detached(priority: .userInitiated) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            var lastTick = Date.distantPast
+            let result: Result<BackupRestore.Result, Error> = Result {
+                try VaultStore.shared.restoreBackup(from: url) { done, total in
+                    if Date().timeIntervalSince(lastTick) > 0.15 {
+                        lastTick = Date()
+                        let d = Int(done >> 20), t = Int(max(total >> 20, 1))
+                        DispatchQueue.main.async { BackupCenter.shared.update(done: d, total: t) }
+                    }
+                    return !flag.isSet
+                }
+            }
+            await MainActor.run { self.finishRestore(result, name: url.lastPathComponent) }
+        }
+    }
+
+    private func finishRestore(_ r: Result<BackupRestore.Result, Error>, name: String) {
+        running = nil
+        switch r {
+        case .success(let x):
+            endBackground(success: true)
+            AppModel.shared.show("Restored \(x.added) new sticker\(x.added == 1 ? "" : "s")")
+            finished = Finished(title: "Restore finished", message: "\(x.added) new sticker\(x.added == 1 ? "" : "s") (\(BackupPlanner.formatSize(Int64(x.bytes)))) merged from \(name). Stickers you already had were kept; newest changes win.")
+            AppModel.shared.runOfflineTags()
+        case .failure(let e):
+            endBackground(success: false)
+            if e is ZipReader.Cancelled { AppModel.shared.show("Restore cancelled — nothing changed", symbol: "xmark.circle.fill"); return }
+            finished = Finished(title: "Restore failed", message: Self.describe(e) + "\nNothing in your vault was changed.", failed: true)
+        }
+    }
+
     // MARK: run
     func start(_ scope: BackupScope, to dest: Destination) {
         guard running == nil else { finished = Finished(title: "A backup is already running", message: "Wait for it to finish or cancel it.", failed: true); return }
@@ -66,7 +109,7 @@ final class BackupCenter: ObservableObject {
         running = Running(done: 0, total: total, job: jobs[0].label, jobIndex: 1, jobCount: jobs.count)
         cancelFlag = CancelFlag()
         let flag = cancelFlag
-        beginBackground(total: total)
+        beginBackground(total: total, title: "Backing up stickers")
 
         Task.detached(priority: .userInitiated) {
             let outcome = await Self.run(jobs: jobs, index: idx, dest: dest, total: total, flag: flag)
@@ -153,9 +196,10 @@ final class BackupCenter: ObservableObject {
         return s
     }
 
-    func update(done: Int, job: String? = nil, jobIndex: Int? = nil, jobCount: Int? = nil) {
+    func update(done: Int, total: Int? = nil, job: String? = nil, jobIndex: Int? = nil, jobCount: Int? = nil) {
         guard var r = running else { return }
         r.done = done
+        if let t = total { r.total = t }
         if let j = job { r.job = j }; if let i = jobIndex { r.jobIndex = i }; if let c = jobCount { r.jobCount = c }
         running = r
         reportProgress(done: done, total: r.total, job: r.job)
@@ -187,13 +231,13 @@ final class BackupCenter: ObservableObject {
     // MARK: background execution
     /// iOS 26: BGContinuedProcessingTask (system progress UI, keeps going when you leave the app).
     /// Before that, or if the system refuses the request: UIApplication.beginBackgroundTask.
-    private func beginBackground(total: Int) {
-        bgTask = UIApplication.shared.beginBackgroundTask(withName: "Sticker Vault backup") { [weak self] in
+    private func beginBackground(total: Int, title: String) {
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "Sticker Vault " + title) { [weak self] in
             // Out of background time: stop cleanly instead of being killed mid-file.
             self?.cancel()
             self?.endBackground(success: false)
         }
-        if #available(iOS 26.0, *) { submitContinued(total: total) }
+        if #available(iOS 26.0, *) { submitContinued(total: total, title: title) }
     }
 
     private func endBackground(success: Bool) {
@@ -208,7 +252,12 @@ final class BackupCenter: ObservableObject {
         if #available(iOS 26.0, *), let t = continued as? BGContinuedProcessingTask {
             t.progress.totalUnitCount = Int64(total)
             t.progress.completedUnitCount = Int64(done)
-            t.updateTitle("Backing up stickers", subtitle: "\(done) of \(total) · \(job)")
+            let r = running
+            if r?.restoring == true {
+                t.updateTitle("Restoring stickers", subtitle: "\(done) of \(total) MB · \(job)")
+            } else {
+                t.updateTitle("Backing up stickers", subtitle: "\(done) of \(total) · \(job)")
+            }
         }
     }
 
@@ -218,12 +267,14 @@ final class BackupCenter: ObservableObject {
     private static var triedRegister = false
 
     @available(iOS 26.0, *)
-    private func submitContinued(total: Int) {
+    private func submitContinued(total: Int, title: String) {
         guard let bid = Bundle.main.bundleIdentifier else { return }
-        let wildcard = bid + ".backup.*"
+        // Derived from the runtime bundle id: iloader/SideStore re-sign as com.bright.stickervault.<TEAMID>, and
+        // Info.plist lists both the plain and the team-suffixed wildcard. Use whichever one matches this install.
+        let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
+        let wildcard = permitted.first { $0 == bid + ".backup.*" } ?? bid + ".backup.*"
         if !Self.triedRegister {
             Self.triedRegister = true
-            let permitted = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
             if permitted.contains(wildcard) {
                 let ok = BGTaskScheduler.shared.register(forTaskWithIdentifier: wildcard, using: nil) { task in
                     DispatchQueue.main.async { BackupCenter.shared.attach(task) }
@@ -233,7 +284,7 @@ final class BackupCenter: ObservableObject {
         }
         guard let w = Self.registeredWildcard else { return }
         let id = String(w.dropLast()) + UUID().uuidString
-        let req = BGContinuedProcessingTaskRequest(identifier: id, title: "Backing up stickers", subtitle: "0 of \(total)")
+        let req = BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: "Starting…")
         req.strategy = .fail
         do { try BGTaskScheduler.shared.submit(req) } catch { /* fall back to beginBackgroundTask, already running */ }
     }
@@ -374,13 +425,13 @@ struct BackupProgressCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Image(systemName: "externaldrive.fill.badge.timemachine").foregroundColor(.brand)
-                Text("Backing up stickers: \(r.done) of \(r.total)").font(.callout.weight(.semibold)).foregroundColor(.textPrimary)
+                Text(r.restoring ? (r.total == 0 ? "Restoring: reading backup…" : "Restoring: \(r.done) of \(r.total) MB") : "Backing up stickers: \(r.done) of \(r.total)").font(.callout.weight(.semibold)).foregroundColor(.textPrimary)
                 Spacer()
                 Button(r.cancelling ? "Stopping…" : "Cancel") { BackupCenter.shared.cancel() }
                     .svGlassButton().disabled(r.cancelling)
             }
             ProgressView(value: r.fraction).tint(.brand)
-            Text(r.jobCount > 1 ? "\(r.job) · file \(r.jobIndex) of \(r.jobCount)" : r.job).font(.footnote).foregroundColor(.textSecondary)
+            Text(!r.restoring && r.jobCount > 1 ? "\(r.job) · file \(r.jobIndex) of \(r.jobCount)" : r.job).font(.footnote).foregroundColor(.textSecondary)
         }
         .padding(16)
         .svGlass(RoundedRectangle(cornerRadius: 24, style: .continuous))

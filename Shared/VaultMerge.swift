@@ -39,6 +39,7 @@ public enum VaultMerge {
 
         var byId = Dictionary(uniqueKeysWithValues: local.items.map { ($0.id, $0) })
         var newIds: [String] = []
+        let localHashes = Set(local.items.map(\.hash))
         for r in remote.items {
             if let t = tombs[r.id], t >= r.modifiedAt { continue }
             if var l = byId[r.id] {
@@ -49,7 +50,7 @@ public enum VaultMerge {
                 if r.modifiedAt > l.modifiedAt { l = r }
                 l.favourite = fav.0; l.favouriteAt = fav.1
                 byId[r.id] = l
-            } else if !local.items.contains(where: { $0.hash == r.hash }) {
+            } else if !localHashes.contains(r.hash) {
                 byId[r.id] = r; newIds.append(r.id)
             }
         }

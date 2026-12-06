@@ -1,5 +1,35 @@
 import Foundation
 
+/// Peak resident memory so far (Linux VmHWM), in bytes.
+func peakRSS() -> Int {
+    guard let s = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) else { return 0 }
+    for l in s.split(separator: "\n") where l.hasPrefix("VmHWM:") { return (Int(l.split(separator: " ").dropFirst().first ?? "0") ?? 0) * 1024 }
+    return 0
+}
+let bigDec: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
+
+// `svtests big <zip>`: restore a huge zip (made by Android's java.util.zip) into an empty temp vault, report peak memory.
+if CommandLine.arguments.count >= 3 && CommandLine.arguments[1] == "big" {
+    let zipURL = URL(fileURLWithPath: CommandLine.arguments[2])
+    let vault = FileManager.default.temporaryDirectory.appendingPathComponent("svbig-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: vault) }
+    let before = peakRSS()
+    var idx = VaultIndex()
+    let t0 = Date()
+    let zr = try! ZipReader(url: zipURL)
+    let r = try! BackupRestore.restore(zip: zr, decode: { try bigDec.decode(VaultIndex.self, from: $0) }, current: { idx },
+                                       commit: { body in body(&idx) }, fileURL: { vault.appendingPathComponent($0) })
+    let after = peakRSS()
+    let sizes = idx.items.map { ((try? FileManager.default.attributesOfItem(atPath: vault.appendingPathComponent($0.file).path))?[.size] as? NSNumber)?.intValue ?? -1 }
+    let zsize = ((try? FileManager.default.attributesOfItem(atPath: zipURL.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    print("big: zip \(zsize) B, zip64=\(r.zip64), entries=\(zr.entries.count), added=\(r.added), extracted=\(r.bytes) B, sizes=\(sizes), \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
+    print("big: peak RSS before \(before / 1048576) MB, after \(after / 1048576) MB, growth \((after - before) / 1048576) MB")
+    let ok = r.zip64 && r.added == idx.items.count && r.added > 0 && sizes.allSatisfy { $0 > 0 } && after - before < 48 << 20
+    print(ok ? "big: PASS" : "big: FAIL")
+    exit(ok ? 0 : 1)
+}
+
 var failures = 0, passed = 0
 func check(_ c: Bool, _ msg: String, line: Int = #line) { if c { passed += 1 } else { failures += 1; print("FAIL line \(line): \(msg)") } }
 
@@ -217,6 +247,128 @@ py4.arguments = ["-c", "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w',zi
 try! py4.run(); py4.waitUntilExit()
 let de = try? Zip.read(Data(contentsOf: dz))
 check(de?.first?.data == Data(String(repeating: "{\"k\":\"stickers\"}", count: 500).utf8) && de?.last?.data.count == 10240, "deflate entries read")
+
+
+// ---- v3.1 build 3: streaming restore + ZIP64 ----
+let enc2: (VaultIndex) throws -> Data = { try isoEnc.encode($0) }
+let dec2: (Data) throws -> VaultIndex = { try isoDec.decode(VaultIndex.self, from: $0) }
+func restoreInto(_ zipURL: URL, _ local: inout VaultIndex, dir: URL, progress: @escaping (UInt64, UInt64) -> Bool = { _, _ in true }) throws -> BackupRestore.Result {
+    var l = local
+    defer { local = l }
+    return try BackupRestore.restore(zip: ZipReader(url: zipURL), decode: dec2, current: { l }, commit: { body in body(&l) },
+                                     fileURL: { dir.appendingPathComponent($0) }, progress: progress)
+}
+func pyCheck(_ script: String, _ args: [String]) -> String? {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); p.arguments = ["-c", script] + args
+    let pp = Pipe(); p.standardOutput = pp; try? p.run(); p.waitUntilExit()
+    return p.terminationStatus == 0 ? String(data: pp.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+}
+
+// Forced ZIP64: every record uses the ZIP64 fields; our reader, python and (run-tests.sh) Java's ZipInputStream read it.
+let z64URL = outDir.appendingPathComponent("ios-3.1-forced-zip64.zip")
+do {
+    let sink = try! FileSink(url: z64URL)
+    _ = try! BackupWriter.write(job: everyJ[0], index: V, settings: Data("{\"sendMode\":\"hold\"}".utf8), fileURL: { vdir.appendingPathComponent($0) },
+                                encode: enc2, to: sink, forceZip64: true)
+    try! sink.close()
+}
+let z64r = try! ZipReader(url: z64URL)
+check(z64r.isZip64 && z64r.entries.count == 2 + V.items.filter { FileManager.default.fileExists(atPath: vdir.appendingPathComponent($0.file).path) }.count, "forced ZIP64 zip reads back: \(z64r.entries.map(\.name))")
+check(pyCheck("import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print(len(z.namelist()))", [z64URL.path]) == "\(z64r.entries.count)", "python validates forced ZIP64 zip")
+var z64Local = VaultIndex()
+let z64Dir = tmp.appendingPathComponent("v64"); try! FileManager.default.createDirectory(at: z64Dir, withIntermediateDirectories: true)
+let z64Res = try! restoreInto(z64URL, &z64Local, dir: z64Dir)
+check(z64Res.zip64 && z64Res.added == z64Local.items.count && z64Res.settings != nil && (try! dec2(z64r.data(z64r.entries[0]))).tombstones["z"] != nil
+      && z64Local.items.allSatisfy { (try? Data(contentsOf: z64Dir.appendingPathComponent($0.file))) == (try? Data(contentsOf: vdir.appendingPathComponent($0.file))) },
+      "forced ZIP64 backup restores byte-for-byte with tombstones + settings (full backup)")
+
+// Real ZIP64 by offset: zip starts 4.5 GB into a sparse file, so every entry offset needs the 64-bit fields.
+let sparseURL = tmp.appendingPathComponent("sparse64.zip")
+do {
+    FileManager.default.createFile(atPath: sparseURL.path, contents: nil)
+    let h = try! FileHandle(forWritingTo: sparseURL)
+    let gap: UInt64 = 4_500_000_000
+    try! h.truncate(atOffset: gap); try! h.seek(toOffset: gap); try! h.close()
+    final class AppendSink: ZipSink { let h: FileHandle; init(_ u: URL) throws { h = try FileHandle(forWritingTo: u); _ = try h.seekToEnd() }; func write(_ d: Data) throws { try h.write(contentsOf: d) } }
+    let s = try! AppendSink(sparseURL)
+    let w = ZipStreamWriter(sink: s, startOffset: gap)
+    try! w.addDeflated("sticker-vault-manifest.json", try! enc2(BackupPlanner.manifest(for: pj[1], index: V)))
+    for rel in ["c.gif", "d.gif"] { try! w.addStored("files/" + rel, try! Data(contentsOf: vdir.appendingPathComponent(rel))) }
+    try! w.finish(); try! s.h.close()
+    check(w.usedZip64, "writer switches to ZIP64 past 4 GB on its own")
+}
+let rssBefore = peakRSS()
+let sp = try! ZipReader(url: sparseURL)
+check(sp.isZip64 && sp.entries.count == 3 && sp.entries.allSatisfy { $0.localOffset > 0xFFFF_FFFF }, "reader follows EOCD64 + 64-bit offsets: \(sp.entries.map(\.localOffset))")
+var spLocal = VaultIndex()
+let spDir = tmp.appendingPathComponent("vsp"); try! FileManager.default.createDirectory(at: spDir, withIntermediateDirectories: true)
+let spRes = try! restoreInto(sparseURL, &spLocal, dir: spDir)
+check(spRes.added == 2 && spLocal.folders.map(\.name) == ["Memes"] && spLocal.tombstones.isEmpty, "4.5 GB-offset per-folder zip restores (partial: no tombstones)")
+check(peakRSS() - rssBefore < 16 << 20, "4.5 GB zip opened without loading it (peak grew \((peakRSS() - rssBefore) >> 20) MB)")
+check(pyCheck("import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; print('ok')", [sparseURL.path]) == "ok", "python validates the 4.5 GB-offset zip")
+try? FileManager.default.removeItem(at: sparseURL)
+
+// Memory-bounded extraction: a 192 MB stored entry streams through with ~1 MB chunks.
+let bigZ = tmp.appendingPathComponent("big.zip")
+check(pyCheck("""
+import zipfile,sys,os,json
+m={'version':1,'folders':[],'items':[],'recent':[],'tombstones':{},'pendingReview':[]}
+z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_STORED)
+z.writestr('x.json','{}')
+with z.open('files/big.bin','w',force_zip64=True) as f:
+    blk=os.urandom(1<<20)
+    for i in range(192): f.write(blk)
+z.close(); print('ok')
+""", [bigZ.path]) == "ok", "python wrote a 192 MB zip")
+let bz = try! ZipReader(url: bigZ)
+let bigOut = tmp.appendingPathComponent("big.out")
+let rss0 = peakRSS()
+var ticks = 0
+try! bz.extract(bz.entries.first { $0.name == "files/big.bin" }!, to: bigOut) { _ in ticks += 1; return true }
+let grew = peakRSS() - rss0
+check(((try? FileManager.default.attributesOfItem(atPath: bigOut.path))?[.size] as? NSNumber)?.intValue == 192 << 20 && ticks >= 192, "192 MB entry extracted in chunks (\(ticks) ticks)")
+check(grew < 24 << 20, "extraction memory bounded: peak grew \(grew >> 20) MB for a 192 MB entry")
+try? FileManager.default.removeItem(at: bigOut)
+// Cancel mid-extract leaves nothing behind
+do { try bz.extract(bz.entries.first { $0.name == "files/big.bin" }!, to: bigOut) { $0 < 8 << 20 }; check(false, "extract cancel should throw") }
+catch { check(error is ZipReader.Cancelled && !FileManager.default.fileExists(atPath: bigOut.path) && !FileManager.default.fileExists(atPath: bigOut.path + ".part"), "cancelled extract removes the partial file") }
+try? FileManager.default.removeItem(at: bigZ)
+
+// Android 3.2.1 fixtures through the streaming restore
+let aDir = tmp.appendingPathComponent("va"); try! FileManager.default.createDirectory(at: aDir, withIntermediateDirectories: true)
+var aLocal = VaultIndex(); aLocal.folders = [Folder(id: "ios-1", name: "memes", createdAt: Date(), modifiedAt: nil)]
+let aRes = try! restoreInto(fixtures.appendingPathComponent("android-3.2.1-everything.zip"), &aLocal, dir: aDir)
+check(aRes.added == 5 && aRes.settings != nil && aLocal.tombstones.count == 1 && aLocal.folders.map(\.name) == ["memes", "Ships"]
+      && aLocal.items.allSatisfy { (try? Data(contentsOf: aDir.appendingPathComponent($0.file)))?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) },
+      "android everything zip: streaming restore (deflated manifest+settings, stored media)")
+let again = try! restoreInto(fixtures.appendingPathComponent("android-3.2.1-everything.zip"), &aLocal, dir: aDir)
+check(again.added == 0 && again.bytes == 0 && aLocal.items.count == 5, "restoring the same backup twice adds and copies nothing")
+var keepL = VaultIndex(); keepL.items = [st("keepme", mod: 1)]
+let kDir = tmp.appendingPathComponent("vk"); try! FileManager.default.createDirectory(at: kDir, withIntermediateDirectories: true)
+let favRes = try! restoreInto(fixtures.appendingPathComponent("android-3.2.1-favourites.zip"), &keepL, dir: kDir)
+check(favRes.added == 2 && favRes.settings == nil && keepL.items.count == 3 && keepL.tombstones.isEmpty, "android favourites zip: partial restore deletes nothing, no settings")
+var memL = VaultIndex()
+let mRes = try! restoreInto(fixtures.appendingPathComponent("android-3.2.1-Memes.zip"), &memL, dir: kDir)
+check(mRes.added == 2 && memL.folders.map(\.name) == ["Memes"], "android per-folder zip: streaming restore")
+// Cancel during restore: vault unchanged, extracted files removed
+var cL = VaultIndex()
+let cDir = tmp.appendingPathComponent("vc"); try! FileManager.default.createDirectory(at: cDir, withIntermediateDirectories: true)
+do { _ = try restoreInto(fixtures.appendingPathComponent("android-3.2.1-everything.zip"), &cL, dir: cDir) { d, _ in d == 0 }; check(false, "restore cancel should throw") }
+catch { check(error is ZipReader.Cancelled && cL.items.isEmpty && ((try? FileManager.default.contentsOfDirectory(atPath: cDir.path)) ?? ["x"]).isEmpty, "cancelled restore changes nothing") }
+// A zip without a manifest is refused before anything is written
+do { _ = try restoreInto(zurl, &cL, dir: cDir); check(false, "non-backup should throw") } catch { check(error is BackupRestore.NotABackup, "non-backup zip refused") }
+// Round trip: Android stickers → iOS forced-ZIP64 backup → streaming restore into a fresh vault
+let rtURL = outDir.appendingPathComponent("ios-3.1-android-roundtrip-zip64.zip")
+do {
+    let sink = try! FileSink(url: rtURL)
+    _ = try! BackupWriter.write(job: BackupPlanner.jobs(.everythingScope(), index: aLocal)[0], index: aLocal, settings: Data("{}".utf8),
+                                fileURL: { aDir.appendingPathComponent($0) }, encode: enc2, to: sink, forceZip64: true)
+    try! sink.close()
+}
+var rtL = VaultIndex()
+let rtDir = tmp.appendingPathComponent("vrt"); try! FileManager.default.createDirectory(at: rtDir, withIntermediateDirectories: true)
+let rtRes = try! restoreInto(rtURL, &rtL, dir: rtDir)
+check(rtRes.added == 5 && Set(rtL.items.map(\.id)) == Set(aLocal.items.map(\.id)) && Set(rtL.items.map(\.hash)) == Set(aLocal.items.map(\.hash)), "android → iOS ZIP64 → iOS round trip")
 
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
