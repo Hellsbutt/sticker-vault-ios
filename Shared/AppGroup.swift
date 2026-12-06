@@ -49,6 +49,8 @@ public enum SVSettings {
     public static var autocorrect: Bool { get { d.bool(forKey: "autocorrect") } set { d.set(newValue, forKey: "autocorrect") } }
     public static var autoCapitalize: Bool { get { d.object(forKey: "autoCap") as? Bool ?? true } set { d.set(newValue, forKey: "autoCap") } }
     public static var animatedAsGIF: Bool { get { d.object(forKey: "animGIF") as? Bool ?? true } set { d.set(newValue, forKey: "animGIF") } }
+    /// Autoplay animated stickers in the keyboard panel and the app grid (default on).
+    public static var animatePreviews: Bool { get { d.object(forKey: "animatePreviews") as? Bool ?? true } set { d.set(newValue, forKey: "animatePreviews") } }
     public static var onlineTags: Bool { get { d.bool(forKey: "onlineTags") } set { d.set(newValue, forKey: "onlineTags") } }
     public static var wifiOnly: Bool { get { d.object(forKey: "wifiOnly") as? Bool ?? true } set { d.set(newValue, forKey: "wifiOnly") } }
     public static var onlineBackoffUntil: Date? { get { d.object(forKey: "onlineBackoff") as? Date } set { d.set(newValue, forKey: "onlineBackoff") } }
@@ -60,9 +62,9 @@ public enum SVSettings {
     /// Settings exported in backups (never the Cloud Vision key, which lives in the Keychain).
     public static func exportDict() -> [String: Any] {
         ["sendMode": sendMode.rawValue, "haptics": haptics, "keySound": keySound, "autocorrect": autocorrect,
-         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
+         "autoCap": autoCapitalize, "animGIF": animatedAsGIF, "animatePreviews": animatePreviews, "onlineTags": onlineTags, "wifiOnly": wifiOnly, "learnWords": learnWords]
     }
     public static func importDict(_ x: [String: Any]) {
-        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
+        for (k, v) in x where ["sendMode", "haptics", "keySound", "autocorrect", "autoCap", "animGIF", "animatePreviews", "onlineTags", "wifiOnly", "learnWords"].contains(k) { d.set(v, forKey: k) }
     }
 }

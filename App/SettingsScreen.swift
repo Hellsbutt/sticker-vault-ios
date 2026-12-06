@@ -18,6 +18,7 @@ struct SettingsScreen: View {
     @State private var autoCap = SVSettings.autoCapitalize
     @State private var learn = SVSettings.learnWords
     @State private var animGIF = SVSettings.animatedAsGIF
+    @State private var animPrev = SVSettings.animatePreviews
     @State private var online = SVSettings.onlineTags
     @State private var wifiOnly = SVSettings.wifiOnly
     @State private var apiKey = ""
@@ -36,6 +37,7 @@ struct SettingsScreen: View {
                 Section {
                     Picker("Gesture", selection: $sendMode) { ForEach(SendMode.allCases, id: \.self) { Text($0.title).tag($0) } }
                         .onChange(of: sendMode) { SVSettings.sendMode = $0 }
+                    Toggle("Animate previews", isOn: $animPrev).onChange(of: animPrev) { SVSettings.animatePreviews = $0 }
                     Toggle("Animated stickers paste as GIF", isOn: $animGIF).onChange(of: animGIF) { SVSettings.animatedAsGIF = $0 }
                     Toggle("Haptics", isOn: $haptics).onChange(of: haptics) { SVSettings.haptics = $0 }
                 } header: { Text("Sending") } footer: { Text("Hold: burgundy ring and a tap at 1 s, copied at 1.5 s. iOS keyboards can't drop images into chats, so you paste once it's copied. Turn off GIF if an app only shows a still frame.") }

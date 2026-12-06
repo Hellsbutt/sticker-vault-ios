@@ -370,6 +370,21 @@ let rtDir = tmp.appendingPathComponent("vrt"); try! FileManager.default.createDi
 let rtRes = try! restoreInto(rtURL, &rtL, dir: rtDir)
 check(rtRes.added == 5 && Set(rtL.items.map(\.id)) == Set(aLocal.items.map(\.id)) && Set(rtL.items.map(\.hash)) == Set(aLocal.items.map(\.hash)), "android → iOS ZIP64 → iOS round trip")
 
+
+// ---- v3.1.2: keyboard animation budget ----
+let aSmall = AnimPlan.decide(width: 512, height: 512, frameCount: 30, fileBytes: 400_000, cellPixels: 186)
+check(aSmall.animate && aSmall.bytes < 3 << 20, "typical 512² GIF: animates, ~\(aSmall.bytes >> 10) KB per player")
+check(!AnimPlan.decide(width: 512, height: 512, frameCount: 1, fileBytes: 1000, cellPixels: 186).animate, "still image is not animated")
+check(!AnimPlan.decide(width: 2000, height: 2000, frameCount: 20, fileBytes: 1_000_000, cellPixels: 186).animate, "4 MP animation stays a still thumbnail (decoder canvas too big)")
+check(!AnimPlan.decide(width: 512, height: 512, frameCount: 20, fileBytes: 20 << 20, cellPixels: 186).animate, "20 MB file stays still")
+var usedB = 0, started = 0
+for _ in 0..<40 where AnimPlan.canStart(activePlayers: started, usedBytes: usedB, adding: aSmall.bytes) { started += 1; usedB += aSmall.bytes }
+check(started == AnimPlan.maxPlayers && usedB <= AnimPlan.budgetBytes, "a few dozen animated cells: \(started) players, \(usedB >> 20) MB total (budget \(AnimPlan.budgetBytes >> 20) MB)")
+let big = AnimPlan.decide(width: 1264, height: 1264, frameCount: 30, fileBytes: 3 << 20, cellPixels: 256)
+var cnt = 0, tot = 0
+for _ in 0..<40 where AnimPlan.canStart(activePlayers: cnt, usedBytes: tot, adding: big.bytes) { cnt += 1; tot += big.bytes }
+check(big.animate && tot <= AnimPlan.budgetBytes && cnt >= 1, "worst-case 1264² stickers: \(cnt) players, \(tot >> 20) MB (budget cap holds)")
+check(AnimPlan.frame(at: 0, delays: [0.1, 0.2, 0.1]) == 0 && AnimPlan.frame(at: 0.15, delays: [0.1, 0.2, 0.1]) == 1 && AnimPlan.frame(at: 0.35, delays: [0.1, 0.2, 0.1]) == 2 && AnimPlan.frame(at: 0.41, delays: [0.1, 0.2, 0.1]) == 0, "frame clock follows each frame's own delay and loops")
 try? FileManager.default.removeItem(at: tmp)
 print("\(passed) passed, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

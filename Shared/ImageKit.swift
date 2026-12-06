@@ -92,9 +92,14 @@ public enum ImageKit {
     /// Decoded, downsampled animation for on-screen playback (≤ 30 fps, ≤ 60 frames kept in memory).
     public static func animatedImage(_ url: URL, maxPixel: Int) -> UIImage? {
         guard let src = source(url) else { return nil }
+        if CGImageSourceGetCount(src) <= 1 { return thumbnail(url, maxPixel: maxPixel) }
+        return animatedImage(src, maxPixel: maxPixel, maxFrames: 60)
+    }
+
+    /// Same, from any image source, keeping at most `maxFrames` frames (the share extension uses a small cap).
+    public static func animatedImage(_ src: CGImageSource, maxPixel: Int, maxFrames: Int) -> UIImage? {
         let n = CGImageSourceGetCount(src)
-        if n <= 1 { return thumbnail(url, maxPixel: maxPixel) }
-        let step = max(1, n / 60)
+        let step = max(1, Int((Double(n) / Double(maxFrames)).rounded(.up)))
         var frames: [UIImage] = [], total = 0.0
         var i = 0
         while i < n {

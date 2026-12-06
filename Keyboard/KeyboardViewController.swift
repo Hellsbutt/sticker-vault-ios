@@ -90,7 +90,26 @@ final class KeyboardViewController: UIInputViewController, KeysViewDelegate, UIC
         updateReturnKey(); autoShift(); refreshSuggestions()
     }
 
-    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); suggester.save() }
+    override func viewWillDisappear(_ animated: Bool) { super.viewWillDisappear(animated); suggester.save(); KeyAnimator.shared.suspend() }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        KeyAnimator.shared.resume()
+        if mode != .keys { stickerCV.visibleCells.forEach { ($0 as? StickerKeyCell)?.startAnimating() } }   // picks up the Animate previews setting
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        KeyAnimator.shared.memoryWarning()
+        StickerKeyCell.thumbs.removeAllObjects()
+    }
+
+    func collectionView(_ cv: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt ip: IndexPath) {
+        if cv === stickerCV { (cell as? StickerKeyCell)?.startAnimating() }
+    }
+    func collectionView(_ cv: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt ip: IndexPath) {
+        if cv === stickerCV { (cell as? StickerKeyCell)?.stopAnimating() }
+    }
 
     override func textDidChange(_ textInput: UITextInput?) {
         updateReturnKey(); autoShift(); refreshSuggestions()

@@ -64,7 +64,9 @@ final class ShareViewController: UIViewController, UITableViewDataSource, UITabl
             self.addButton.isEnabled = !got.isEmpty
             for (d, _) in got.prefix(4) {
                 let iv = UIImageView(); iv.contentMode = .scaleAspectFit; iv.backgroundColor = SVColor.surface2; iv.layer.cornerRadius = 14; iv.clipsToBounds = true
-                if let src = ImageKit.source(d), let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 240] as [CFString: Any] as CFDictionary) { iv.image = UIImage(cgImage: cg) }
+                if SVSettings.animatePreviews, let src = ImageKit.source(d), CGImageSourceGetCount(src) > 1, d.count < 8 << 20,
+                   let anim = ImageKit.animatedImage(src, maxPixel: 176, maxFrames: 24) { iv.image = anim; iv.startAnimating() }   // ≤ 24 frames × 176² px ≈ 3 MB per preview
+                else if let src = ImageKit.source(d), let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 240] as [CFString: Any] as CFDictionary) { iv.image = UIImage(cgImage: cg) }
                 else { iv.image = UIImage(systemName: "doc.zipper"); iv.tintColor = SVColor.brand }
                 iv.widthAnchor.constraint(equalToConstant: 88).isActive = true; iv.heightAnchor.constraint(equalToConstant: 88).isActive = true
                 self.preview.addArrangedSubview(iv)

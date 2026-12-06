@@ -8,9 +8,12 @@ final class StickerKeyCell: UICollectionViewCell {
     let gif = UILabel()
     let halo = CAShapeLayer()
     let haloHi = CAShapeLayer()
-    /// Small decoded-thumbnail cache (keyboard extensions get ~60 MB; keep this to 16 MB).
-    nonisolated(unsafe) static let thumbs: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 16 * 1024 * 1024; return c }()
+    /// Small decoded-thumbnail cache (keyboard extensions get ~60 MB; keep this to 10 MB; animation players get their own 22 MB budget).
+    nonisolated(unsafe) static let thumbs: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 10 * 1024 * 1024; return c }()
     var stickerId: String?
+    private var sticker: Sticker?
+    private var staticImage: UIImage?
+    private var playing = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -52,12 +55,24 @@ final class StickerKeyCell: UICollectionViewCell {
         if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { applyColors() }
     }
 
+    /// On screen inside a visible collection view (not scrolled off, not hidden by a panel switch).
+    var isShownOnScreen: Bool { window != nil && superview?.isHidden == false && superview?.window != nil && bounds.width > 0 }
+
+    /// Animation frame from KeyAnimator (already downsampled to the cell).
+    func show(frame cg: CGImage) { playing = true; imageView.image = UIImage(cgImage: cg, scale: UIScreen.main.scale, orientation: .up) }
+    func showStill() { if playing { playing = false; imageView.image = staticImage } }
+    /// Collection view is about to show this cell / has scrolled it away.
+    func startAnimating() { if let s = sticker, s.animated { KeyAnimator.shared.attach(self, sticker: s) } }
+    func stopAnimating() { KeyAnimator.shared.detach(self); showStill() }
+    override func prepareForReuse() { super.prepareForReuse(); stopAnimating(); sticker = nil; staticImage = nil }
+
     func configure(_ s: Sticker) {
+        stopAnimating(); sticker = s
         stickerId = s.id
         star.isHidden = !s.favourite; gif.isHidden = !s.animated
         setHalo(nil); transform = .identity
         let id = s.id
-        if let hit = Self.thumbs.object(forKey: id as NSString) { imageView.image = hit; return }
+        if let hit = Self.thumbs.object(forKey: id as NSString) { imageView.image = hit; staticImage = hit; return }
         imageView.image = nil
         Task.detached(priority: .userInitiated) {
             // Decode off the main thread so the 120 Hz strip never hitches.
@@ -65,7 +80,7 @@ final class StickerKeyCell: UICollectionViewCell {
             let img = raw.preparingForDisplay() ?? raw
             let px = img.size.width * img.scale * img.size.height * img.scale
             Self.thumbs.setObject(img, forKey: id as NSString, cost: Int(px * 4))
-            await MainActor.run { if self.stickerId == id { self.imageView.image = img } }
+            await MainActor.run { if self.stickerId == id { self.staticImage = img; if !self.playing { self.imageView.image = img } } }
         }
     }
 

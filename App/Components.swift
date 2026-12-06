@@ -107,7 +107,7 @@ struct StickerImage: UIViewRepresentable {
     }
 
     func updateUIView(_ v: UIImageView, context: Context) {
-        let tag = "\(sticker.id)-\(Int(points))"
+        let tag = "\(sticker.id)-\(Int(points))-\(animate)"
         if v.accessibilityIdentifier == tag { return }
         v.accessibilityIdentifier = tag
         if let hit = ImageCache.shared.cached(sticker, points: points, animate: animate) {
@@ -147,7 +147,7 @@ struct StickerCell: View {
         ZStack {
             RoundedRectangle(cornerRadius: SVMetrics.cellRadius, style: .continuous).fill(Color.surface2)
             Checker().clipShape(RoundedRectangle(cornerRadius: SVMetrics.cellRadius, style: .continuous))
-            StickerImage(sticker: sticker, points: size).padding(6)
+            StickerImage(sticker: sticker, points: size, animate: SVSettings.animatePreviews).padding(6)
         }
         .frame(width: size, height: size)
         .overlay(alignment: .topTrailing) {
